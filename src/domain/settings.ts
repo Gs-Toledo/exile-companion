@@ -23,6 +23,7 @@ export interface AppSettings {
   activeProvider: ProviderId;
   activeModel: string;
   ollamaBaseUrl: string;
+  openaiCompatibleBaseUrl: string;
   detachedBounds: WindowRect | null;
 }
 

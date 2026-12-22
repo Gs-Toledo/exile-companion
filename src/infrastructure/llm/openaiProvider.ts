@@ -184,7 +184,7 @@ export class OpenAiProvider implements LlmProvider {
     }
     let detail = '';
     try {
-      detail = redactSecret((await response.text()).trim().slice(0, 200), apiKey);
+      detail = redactSecret((await response.text()).trim(), apiKey).slice(0, 200);
     } catch {
       detail = '';
     }

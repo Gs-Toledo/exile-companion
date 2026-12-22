@@ -39,7 +39,15 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 "#;
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_001_INITIAL_SCHEMA)];
+const MIGRATION_002_OPENAI_COMPATIBLE_BASE_URL: &str = r#"
+ALTER TABLE app_settings
+    ADD COLUMN openai_compatible_base_url TEXT NOT NULL DEFAULT 'http://127.0.0.1:1234/v1';
+"#;
+
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, MIGRATION_001_INITIAL_SCHEMA),
+    (2, MIGRATION_002_OPENAI_COMPATIBLE_BASE_URL),
+];
 
 pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(

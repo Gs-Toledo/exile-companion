@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App, type AppEventListener } from '../App';
@@ -11,6 +11,11 @@ import { LlmError, type ProviderSecretId } from '../domain/llm';
 import type { CapturePort, SecretsPort, StoragePort, WindowPort } from '../domain/ports';
 import type { AppSettings, HotkeyRegistrationReport, WindowMode } from '../domain/settings';
 import { createDefaultProviderRegistry } from '../infrastructure/llm/providerRegistry';
+import {
+  computeContainedImageBox,
+  mapSelectionToSourceRect,
+  SnippingOverlay,
+} from './components/SnippingOverlay';
 import { createAppStore } from './store/useAppStore';
 
 function createDefaultSettings(overrides: Partial<AppSettings> = {}): AppSettings {
@@ -24,6 +29,7 @@ function createDefaultSettings(overrides: Partial<AppSettings> = {}): AppSetting
     activeProvider: 'ollama',
     activeModel: 'qwen2.5:7b',
     ollamaBaseUrl: 'http://127.0.0.1:11434',
+    openaiCompatibleBaseUrl: 'http://127.0.0.1:1234/v1',
     detachedBounds: null,
     ...overrides,
   };
@@ -113,14 +119,16 @@ function createTestHarness(options: TestHarnessOptions = {}) {
     capturePrimaryScreen: vi.fn(async () => ({
       mimeType: 'image/png',
       dataBase64: 'iVBORw0KGgo=',
-      width: 1920,
-      height: 1080,
+      width: 1600,
+      height: 900,
+      sourceRect: { x: 0, y: 0, width: 1920, height: 1080 },
     })),
     captureRegion: vi.fn(async () => ({
       mimeType: 'image/png',
       dataBase64: 'iVBORw0KGgo=',
       width: 320,
       height: 240,
+      sourceRect: { x: 100, y: 100, width: 320, height: 240 },
     })),
     readClipboardText: vi.fn(async () => null),
   };
@@ -539,25 +547,217 @@ describe('Exile Companion UI', () => {
     expect(store.getState().messages).toEqual([]);
   });
 
-  it('applies overlayOpacity only to the drawer shell so SettingsModal and SnippingOverlay are not dimmed', async () => {
+  it('applies translucent backgroundColor only to the drawer shell so SettingsModal and SnippingOverlay stay crisp and un-dimmed', async () => {
     const { store } = createTestHarness({
       settings: { windowMode: 'overlayDrawer', overlayOpacity: 0.4 },
     });
     await store.getState().initialize();
 
-    act(() => {
+    await act(async () => {
       store.getState().openSettings();
-      store.getState().openSnipping();
+      await store.getState().openSnipping();
     });
 
-    render(<App store={store} />);
+    const { unmount } = render(<App store={store} />);
 
     const shell = screen.getByTestId('overlay-shell');
     const settingsDialog = screen.getByRole('dialog', { name: /configurações/i });
     const snippingDialog = screen.getByRole('dialog', { name: /captura de tela/i });
 
-    expect(shell).toHaveStyle({ opacity: '0.4' });
+    expect(shell).toHaveStyle({ backgroundColor: 'rgba(14, 15, 18, 0.4)' });
+    expect(shell).not.toHaveStyle({ opacity: '0.4' });
     expect(shell).not.toContainElement(settingsDialog);
     expect(shell).not.toContainElement(snippingDialog);
+    unmount();
+
+    const detached = createTestHarness({
+      settings: { windowMode: 'detached', overlayOpacity: 0.4 },
+    });
+    await detached.store.getState().initialize();
+    render(<App store={detached.store} />);
+    expect(screen.getByTestId('overlay-shell')).toHaveStyle({ backgroundColor: '#0e0f12' });
+  });
+
+  it('openSnipping hides overlay before capturing backdrop and re-shows after', async () => {
+    const order: string[] = [];
+    const { store, windowPort, capture } = createTestHarness();
+    vi.mocked(windowPort.hideToTray).mockImplementation(async () => {
+      order.push('hide');
+    });
+    vi.mocked(capture.capturePrimaryScreen).mockImplementation(async () => {
+      order.push('capture');
+      return {
+        mimeType: 'image/png',
+        dataBase64: 'iVBORw0KGgo=',
+        width: 1600,
+        height: 900,
+        sourceRect: { x: 0, y: 0, width: 3840, height: 2160 },
+      };
+    });
+    vi.mocked(windowPort.showMainWindow).mockImplementation(async () => {
+      order.push('show');
+    });
+
+    await store.getState().initialize();
+    await store.getState().openSnipping();
+
+    expect(order).toEqual(['hide', 'capture', 'show']);
+    expect(store.getState().isSnipping).toBe(true);
+    expect(store.getState().snippingBackdrop?.sourceRect).toEqual({
+      x: 0,
+      y: 0,
+      width: 3840,
+      height: 2160,
+    });
+  });
+
+  it('maps dragged selections on a 1600x900 preview of a 4K monitor to exact physical CaptureRect coordinates', () => {
+    const renderedBox = computeContainedImageBox(800, 600, 1600, 900);
+    expect(renderedBox).toEqual({ left: 0, top: 75, width: 800, height: 450 });
+
+    const mapped = mapSelectionToSourceRect(
+      { left: 200, top: 187.5, width: 400, height: 225 },
+      renderedBox,
+      { x: 0, y: 0, width: 3840, height: 2160 },
+    );
+    expect(mapped).toEqual({ x: 960, y: 540, width: 1920, height: 1080 });
+
+    const onCaptureRegion = vi.fn();
+    render(
+      <SnippingOverlay
+        backdrop={{
+          mimeType: 'image/png',
+          dataBase64: 'iVBORw0KGgo=',
+          width: 1600,
+          height: 900,
+          sourceRect: { x: 0, y: 0, width: 3840, height: 2160 },
+        }}
+        onCaptureFullScreen={vi.fn()}
+        onCaptureRegion={onCaptureRegion}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const previewImg = screen.getByAltText(/prévia da tela capturada/i);
+    expect(previewImg).toHaveClass('object-contain');
+    const surface = previewImg.parentElement!;
+    vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 800,
+      bottom: 600,
+      width: 800,
+      height: 600,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.mouseDown(surface, { clientX: 200, clientY: 187.5, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 600, clientY: 412.5 });
+    fireEvent.mouseUp(window);
+
+    expect(onCaptureRegion).toHaveBeenCalledWith({ x: 960, y: 540, width: 1920, height: 1080 });
+  });
+
+  it('keeps persisted user message visible without duplicating attachments on post-save provider error', async () => {
+    const { store, providers } = createTestHarness({
+      settings: { activeProvider: 'ollama', activeModel: 'qwen2.5vl:7b' },
+    });
+    vi.spyOn(providers.get('ollama'), 'streamChat').mockRejectedValueOnce(
+      new LlmError('PROVIDER_UNREACHABLE', 'ollama', 'Ollama offline'),
+    );
+    await store.getState().initialize();
+
+    act(() => {
+      store.getState().attachScreenshot({
+        mimeType: 'image/png',
+        dataBase64: 'IMGDATA',
+        width: 100,
+        height: 100,
+      });
+    });
+
+    await store.getState().sendMessage('Evaluate this bow');
+
+    expect(store.getState().errorBanner).toContain('Ollama offline');
+    expect(store.getState().pendingAttachments).toEqual([]);
+    expect(store.getState().messages).toHaveLength(1);
+    expect(store.getState().messages[0]).toMatchObject({
+      role: 'user',
+      content: 'Evaluate this bow',
+      attachments: [{ mimeType: 'image/png', dataBase64: 'IMGDATA' }],
+    });
+  });
+
+  it('rolls back updateSettings on IPC failure and clears pendingAttachments when deleting active conversation', async () => {
+    const { store, storage } = createTestHarness({
+      settings: { activeProvider: 'ollama', activeModel: 'qwen2.5vl:7b' },
+    });
+    await store.getState().initialize();
+    expect(store.getState().activeModelSupportsVision).toBe(true);
+
+    vi.mocked(storage.updateSettings).mockRejectedValueOnce(new Error('disk full'));
+    await store.getState().updateSettings({ activeModel: 'qwen2.5:7b' });
+
+    expect(store.getState().settings.activeModel).toBe('qwen2.5vl:7b');
+    expect(store.getState().activeModelSupportsVision).toBe(true);
+    expect(store.getState().errorBanner).toContain('disk full');
+
+    act(() => {
+      store.getState().attachScreenshot({
+        mimeType: 'image/png',
+        dataBase64: 'IMGDATA',
+      });
+    });
+    expect(store.getState().pendingAttachments).toHaveLength(1);
+
+    await store.getState().deleteConversation('conv-1');
+    expect(store.getState().pendingAttachments).toEqual([]);
+  });
+
+  it('binds openai-compatible URL input separately and commits opacity slider only on release', async () => {
+    const user = userEvent.setup();
+    const { store, storage } = createTestHarness({
+      settings: {
+        activeProvider: 'openai-compatible',
+        activeModel: 'qwen2.5vl-7b',
+        ollamaBaseUrl: 'http://127.0.0.1:11434',
+        openaiCompatibleBaseUrl: 'http://127.0.0.1:1234/v1',
+        overlayOpacity: 0.9,
+      },
+    });
+    await store.getState().initialize();
+    vi.mocked(storage.updateSettings).mockClear();
+
+    render(<App store={store} />);
+    await user.click(screen.getByRole('button', { name: /configurações/i }));
+
+    const urlInput = screen.getByLabelText(/url base \(openai-compatível\)/i);
+    expect(urlInput).toHaveValue('http://127.0.0.1:1234/v1');
+    await user.clear(urlInput);
+    await user.type(urlInput, 'http://127.0.0.1:8080/v1');
+    await user.click(screen.getByRole('button', { name: /salvar url/i }));
+
+    await waitFor(() => {
+      expect(storage.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ollamaBaseUrl: 'http://127.0.0.1:11434',
+          openaiCompatibleBaseUrl: 'http://127.0.0.1:8080/v1',
+        }),
+      );
+    });
+
+    vi.mocked(storage.updateSettings).mockClear();
+    const slider = screen.getByLabelText(/opacidade do overlay/i);
+    fireEvent.change(slider, { target: { value: '0.6' } });
+    expect(storage.updateSettings).not.toHaveBeenCalled();
+
+    fireEvent.mouseUp(slider, { target: { value: '0.6' } });
+    await waitFor(() => {
+      expect(storage.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ overlayOpacity: 0.6 }),
+      );
+    });
   });
 });

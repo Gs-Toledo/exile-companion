@@ -116,7 +116,10 @@ fn persist_detached_bounds_if_detached(app: &AppHandle, window: &WebviewWindow) 
         return;
     }
 
-    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+    if !window.is_visible().unwrap_or(false)
+        || window.is_minimized().unwrap_or(false)
+        || window.is_maximized().unwrap_or(false)
+    {
         return;
     }
 
@@ -181,21 +184,29 @@ pub fn apply_window_mode(app: &AppHandle, mode: WindowMode) -> Result<WindowMode
 
     match mode {
         WindowMode::OverlayDrawer => {
-            // Switch tracker mode and persist before moving/resizing so OS events do not
-            // overwrite detached_bounds or hit SQLite during the transition.
+            let previous_mode = if state.is_tracking_detached() {
+                WindowMode::Detached
+            } else {
+                WindowMode::OverlayDrawer
+            };
+            // Disable detached tracking during the transition so OS move/resize events do not
+            // overwrite detached_bounds; roll back tracker mode and skip persisting on failure.
             state.set_tracked_window_mode(mode);
-            settings.window_mode = mode;
-            state
-                .settings_repo
-                .update_settings(&settings)
-                .map_err(|err| err.to_string())?;
-            configure_window_for_mode(
+            if let Err(err) = configure_window_for_mode(
                 &window,
                 mode,
                 settings.dock_side,
                 settings.detached_bounds.as_ref(),
                 &monitors,
-            )?;
+            ) {
+                state.set_tracked_window_mode(previous_mode);
+                return Err(err);
+            }
+            settings.window_mode = mode;
+            if let Err(err) = state.settings_repo.update_settings(&settings) {
+                state.set_tracked_window_mode(previous_mode);
+                return Err(err.to_string());
+            }
         }
         WindowMode::Detached => {
             // Apply flags and rect before flipping mode so intermediate decoration events

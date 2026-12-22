@@ -17,7 +17,7 @@ import {
 } from '../domain/llm';
 import type { SecretsPort, StoragePort } from '../domain/ports';
 import type { AppSettings } from '../domain/settings';
-import { ChatOrchestrator } from './chatOrchestrator';
+import { ChatOrchestrator, OMITTED_IMAGE_NOTE } from './chatOrchestrator';
 import { SystemPromptComposer } from './systemPromptComposer';
 
 function createDefaultSettings(overrides: Partial<AppSettings> = {}): AppSettings {
@@ -31,6 +31,7 @@ function createDefaultSettings(overrides: Partial<AppSettings> = {}): AppSetting
     activeProvider: 'ollama',
     activeModel: 'qwen2.5vl:7b',
     ollamaBaseUrl: 'http://127.0.0.1:11434',
+    openaiCompatibleBaseUrl: 'http://127.0.0.1:1234/v1',
     detachedBounds: null,
     ...overrides,
   };
@@ -505,5 +506,122 @@ describe('ChatOrchestrator', () => {
       content: '',
       attachments: [sampleAttachment],
     });
+  });
+
+  it('passes openaiCompatibleBaseUrl to openai-compatible and ollamaBaseUrl to ollama independently', async () => {
+    const storage = new InMemoryStorage(
+      createDefaultSettings({
+        activeProvider: 'openai-compatible',
+        activeModel: 'local-vision',
+        ollamaBaseUrl: 'http://127.0.0.1:11434',
+        openaiCompatibleBaseUrl: 'http://127.0.0.1:8080/v1',
+      }),
+    );
+    const secrets = new InMemorySecrets();
+    const ollamaFake = createFakeProvider({ id: 'ollama' });
+    const compatFake = createFakeProvider({ id: 'openai-compatible' });
+
+    const orchestrator = new ChatOrchestrator({
+      providers: new FakeProviderLookup([ollamaFake.provider, compatFake.provider]),
+      storage,
+      secrets,
+      promptComposer: new SystemPromptComposer(),
+    });
+
+    await orchestrator.sendMessage({
+      conversationId: 'conv-urls',
+      text: 'Test LM Studio URL',
+      onDelta: vi.fn(),
+    });
+    expect(compatFake.streamSpy.mock.calls[0][0].config.baseUrl).toBe('http://127.0.0.1:8080/v1');
+
+    await storage.updateSettings(
+      createDefaultSettings({
+        activeProvider: 'ollama',
+        activeModel: 'qwen2.5vl:7b',
+        ollamaBaseUrl: 'http://127.0.0.1:11435',
+        openaiCompatibleBaseUrl: 'http://127.0.0.1:8080/v1',
+      }),
+    );
+
+    await orchestrator.sendMessage({
+      conversationId: 'conv-urls',
+      text: 'Test Ollama URL',
+      onDelta: vi.fn(),
+    });
+    expect(ollamaFake.streamSpy.mock.calls[0][0].config.baseUrl).toBe('http://127.0.0.1:11435');
+  });
+
+  it('strips and annotates historical image attachments when switching to a non-vision model without mutating SQLite', async () => {
+    const storage = new InMemoryStorage(
+      createDefaultSettings({
+        activeProvider: 'ollama',
+        activeModel: 'qwen2.5:7b',
+      }),
+    );
+    const secrets = new InMemorySecrets();
+    await storage.saveMessage({
+      conversationId: 'conv-hist-vision',
+      role: 'user',
+      content: 'Rate this wand',
+      attachments: [sampleAttachment],
+    });
+    await storage.saveMessage({
+      conversationId: 'conv-hist-vision',
+      role: 'assistant',
+      content: 'Strong spell damage roll.',
+      attachments: [],
+    });
+
+    const textOnlyFake = createFakeProvider({
+      id: 'ollama',
+      supportsVision: false,
+    });
+    const visionFake = createFakeProvider({
+      id: 'openai',
+      supportsVision: true,
+    });
+
+    const orchestrator = new ChatOrchestrator({
+      providers: new FakeProviderLookup([textOnlyFake.provider, visionFake.provider]),
+      storage,
+      secrets,
+      promptComposer: new SystemPromptComposer(),
+    });
+
+    await orchestrator.sendMessage({
+      conversationId: 'conv-hist-vision',
+      text: 'What prefixes should I craft?',
+      onDelta: vi.fn(),
+    });
+
+    const nonVisionReq = textOnlyFake.streamSpy.mock.calls[0][0];
+    expect(nonVisionReq.messages[0].content).not.toMatch(/attached screenshot/i);
+    expect(nonVisionReq.messages[1]).toEqual({
+      role: 'user',
+      content: `Rate this wand\n${OMITTED_IMAGE_NOTE}`,
+    });
+    expect(nonVisionReq.messages[1].attachments).toBeUndefined();
+
+    // SQLite must still retain the original attachment untouched.
+    const storedAfter = await storage.getMessages('conv-hist-vision');
+    expect(storedAfter[0].attachments).toEqual([sampleAttachment]);
+
+    // Switching back to a vision model includes historical image and enables image system prompt.
+    await storage.updateSettings(
+      createDefaultSettings({
+        activeProvider: 'openai',
+        activeModel: 'gpt-4o',
+      }),
+    );
+    await orchestrator.sendMessage({
+      conversationId: 'conv-hist-vision',
+      text: 'Double check the implicits',
+      onDelta: vi.fn(),
+    });
+
+    const visionReq = visionFake.streamSpy.mock.calls[0][0];
+    expect(visionReq.messages[0].content).toMatch(/attached screenshot/i);
+    expect(visionReq.messages[1].attachments).toEqual([sampleAttachment]);
   });
 });

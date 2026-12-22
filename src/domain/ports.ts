@@ -19,6 +19,7 @@ export interface CapturedImage {
   dataBase64: string;
   width: number;
   height: number;
+  sourceRect: CaptureRect;
 }
 
 export interface MonitorInfo {

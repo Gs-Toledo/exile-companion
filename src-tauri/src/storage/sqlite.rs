@@ -184,7 +184,8 @@ impl SettingsRepository for SqliteUserStorage {
             .query_row(
                 "SELECT window_mode, dock_side, overlay_opacity, toggle_hotkey,
                         screenshot_hotkey, conversation_language, active_provider,
-                        active_model, ollama_base_url, detached_bounds_json
+                        active_model, ollama_base_url, openai_compatible_base_url,
+                        detached_bounds_json
                  FROM app_settings
                  WHERE id = 1",
                 [],
@@ -199,7 +200,8 @@ impl SettingsRepository for SqliteUserStorage {
                         row.get::<_, String>(6)?,
                         row.get::<_, String>(7)?,
                         row.get::<_, String>(8)?,
-                        row.get::<_, Option<String>>(9)?,
+                        row.get::<_, String>(9)?,
+                        row.get::<_, Option<String>>(10)?,
                     ))
                 },
             )
@@ -215,6 +217,7 @@ impl SettingsRepository for SqliteUserStorage {
             active_provider,
             active_model,
             ollama_base_url,
+            openai_compatible_base_url,
             detached_bounds_json,
         )) = row
         else {
@@ -236,6 +239,7 @@ impl SettingsRepository for SqliteUserStorage {
             active_provider: parse_enum::<ProviderId>(active_provider)?,
             active_model,
             ollama_base_url,
+            openai_compatible_base_url,
             detached_bounds,
         })
     }
@@ -252,8 +256,9 @@ impl SettingsRepository for SqliteUserStorage {
             "INSERT INTO app_settings (
                 id, window_mode, dock_side, overlay_opacity, toggle_hotkey,
                 screenshot_hotkey, conversation_language, active_provider,
-                active_model, ollama_base_url, detached_bounds_json
-             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                active_model, ollama_base_url, openai_compatible_base_url,
+                detached_bounds_json
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(id) DO UPDATE SET
                 window_mode = excluded.window_mode,
                 dock_side = excluded.dock_side,
@@ -264,6 +269,7 @@ impl SettingsRepository for SqliteUserStorage {
                 active_provider = excluded.active_provider,
                 active_model = excluded.active_model,
                 ollama_base_url = excluded.ollama_base_url,
+                openai_compatible_base_url = excluded.openai_compatible_base_url,
                 detached_bounds_json = excluded.detached_bounds_json",
             params![
                 settings.window_mode.as_str(),
@@ -275,6 +281,7 @@ impl SettingsRepository for SqliteUserStorage {
                 settings.active_provider.as_str(),
                 settings.active_model,
                 settings.ollama_base_url,
+                settings.openai_compatible_base_url,
                 detached_bounds_json
             ],
         )?;
@@ -390,6 +397,10 @@ mod tests {
         assert_eq!(defaults.active_provider, ProviderId::Ollama);
         assert_eq!(defaults.active_model, "qwen2.5vl:7b");
         assert_eq!(defaults.ollama_base_url, "http://127.0.0.1:11434");
+        assert_eq!(
+            defaults.openai_compatible_base_url,
+            "http://127.0.0.1:1234/v1"
+        );
         assert_eq!(defaults.detached_bounds, None);
 
         let json_value = serde_json::to_value(&defaults).expect("serialize settings");
@@ -445,7 +456,8 @@ mod tests {
             conversation_language: ConversationLanguage::En,
             active_provider: ProviderId::OpenAiCompatible,
             active_model: "local-vision".to_string(),
-            ollama_base_url: "http://127.0.0.1:1234".to_string(),
+            ollama_base_url: "http://127.0.0.1:11434".to_string(),
+            openai_compatible_base_url: "http://127.0.0.1:8080/v1".to_string(),
             detached_bounds: Some(bounds),
         };
         storage
@@ -461,7 +473,11 @@ mod tests {
         assert_eq!(loaded.conversation_language, ConversationLanguage::En);
         assert_eq!(loaded.active_provider, ProviderId::OpenAiCompatible);
         assert_eq!(loaded.active_model, "local-vision");
-        assert_eq!(loaded.ollama_base_url, "http://127.0.0.1:1234");
+        assert_eq!(loaded.ollama_base_url, "http://127.0.0.1:11434");
+        assert_eq!(
+            loaded.openai_compatible_base_url,
+            "http://127.0.0.1:8080/v1"
+        );
         assert_eq!(loaded.detached_bounds, Some(bounds));
 
         let too_high = AppSettings {
@@ -477,6 +493,53 @@ mod tests {
                 .expect("get_settings after high clamp")
                 .overlay_opacity,
             1.0
+        );
+    }
+
+    #[test]
+    fn test_migration_v2_adds_openai_compatible_base_url_with_default() {
+        let conn = Connection::open_in_memory().expect("in-memory connection should open");
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE schema_migrations (
+                 version INTEGER PRIMARY KEY,
+                 applied_at TEXT NOT NULL
+             );
+             CREATE TABLE app_settings (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 window_mode TEXT NOT NULL,
+                 dock_side TEXT NOT NULL,
+                 overlay_opacity REAL NOT NULL,
+                 toggle_hotkey TEXT NOT NULL,
+                 screenshot_hotkey TEXT NOT NULL,
+                 conversation_language TEXT NOT NULL,
+                 active_provider TEXT NOT NULL,
+                 active_model TEXT NOT NULL,
+                 ollama_base_url TEXT NOT NULL,
+                 detached_bounds_json TEXT
+             );
+             INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00Z');
+             INSERT INTO app_settings (
+                 id, window_mode, dock_side, overlay_opacity, toggle_hotkey,
+                 screenshot_hotkey, conversation_language, active_provider,
+                 active_model, ollama_base_url, detached_bounds_json
+             ) VALUES (
+                 1, 'overlayDrawer', 'right', 0.9, 'Alt+Space', 'Alt+S',
+                 'pt-BR', 'ollama', 'qwen2.5vl:7b', 'http://127.0.0.1:11434', NULL
+             );",
+        )
+        .expect("seed v1 schema");
+
+        run_migrations(&conn).expect("migration v2 should succeed");
+
+        let storage = SqliteUserStorage {
+            conn: Mutex::new(conn),
+        };
+        let loaded = storage.get_settings().expect("load migrated settings");
+        assert_eq!(loaded.ollama_base_url, "http://127.0.0.1:11434");
+        assert_eq!(
+            loaded.openai_compatible_base_url,
+            "http://127.0.0.1:1234/v1"
         );
     }
 }

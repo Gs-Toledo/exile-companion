@@ -129,6 +129,7 @@ pub struct AppSettings {
     pub active_provider: ProviderId,
     pub active_model: String,
     pub ollama_base_url: String,
+    pub openai_compatible_base_url: String,
     pub detached_bounds: Option<WindowRect>,
 }
 
@@ -144,6 +145,7 @@ impl Default for AppSettings {
             active_provider: ProviderId::Ollama,
             active_model: "qwen2.5vl:7b".to_string(),
             ollama_base_url: "http://127.0.0.1:11434".to_string(),
+            openai_compatible_base_url: "http://127.0.0.1:1234/v1".to_string(),
             detached_bounds: None,
         }
     }

@@ -19,7 +19,7 @@
   #root {
     height: 100%;
     margin: 0;
-    background-color: #0e0f12;
+    background-color: transparent;
     color: #ebe7df;
     font-family: 'Segoe UI', Inter, system-ui, -apple-system, sans-serif;
   }
@@ -49,7 +49,5 @@
 }
 
 .poe-shell {
-  background:
-    radial-gradient(circle at top right, rgba(201, 162, 94, 0.08), transparent 42%),
-    linear-gradient(180deg, #13151b 0%, #0e0f12 100%);
+  background-image: radial-gradient(circle at top right, rgba(201, 162, 94, 0.08), transparent 42%);
 }

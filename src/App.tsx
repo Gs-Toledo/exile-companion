@@ -136,17 +136,18 @@ export function App({ store: injectedStore, eventListener }: AppProps) {
   const activeProvider = state.availableProviders.find(
     (item) => item.id === state.settings.activeProvider,
   );
-  const rootOpacity =
+  const rootOpacity = Math.min(1, Math.max(0.4, state.settings.overlayOpacity));
+  const shellBackgroundColor =
     state.settings.windowMode === 'overlayDrawer'
-      ? Math.min(1, Math.max(0.4, state.settings.overlayOpacity))
-      : 1;
+      ? `rgba(14, 15, 18, ${rootOpacity})`
+      : '#0e0f12';
 
   return (
     <>
       <div
         data-testid="overlay-shell"
-        style={{ opacity: rootOpacity }}
-        className="poe-shell flex h-screen w-full flex-col overflow-hidden text-parchment transition-opacity duration-150"
+        style={{ backgroundColor: shellBackgroundColor }}
+        className="poe-shell flex h-screen w-full flex-col overflow-hidden text-parchment transition-colors duration-150"
       >
         <HeaderBar
           windowMode={state.settings.windowMode}
@@ -175,7 +176,7 @@ export function App({ store: injectedStore, eventListener }: AppProps) {
           onCancelStream={state.cancelStream}
           onAttachScreenshot={state.attachScreenshot}
           onRemoveAttachment={state.removePendingAttachment}
-          onOpenSnipping={state.openSnipping}
+          onOpenSnipping={() => void state.openSnipping()}
           onOpenSettings={state.openSettings}
           onDismissError={state.dismissError}
           onDismissHotkeyConflicts={state.dismissHotkeyConflicts}

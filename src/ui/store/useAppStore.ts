@@ -40,6 +40,7 @@ export const INITIAL_SETTINGS: AppSettings = {
   activeProvider: 'ollama',
   activeModel: 'qwen2.5vl:7b',
   ollamaBaseUrl: 'http://127.0.0.1:11434',
+  openaiCompatibleBaseUrl: 'http://127.0.0.1:1234/v1',
   detachedBounds: null,
 };
 
@@ -65,6 +66,7 @@ function sanitizeSettings(settings: AppSettings): AppSettings {
     activeProvider: settings.activeProvider,
     activeModel: settings.activeModel,
     ollamaBaseUrl: settings.ollamaBaseUrl,
+    openaiCompatibleBaseUrl: settings.openaiCompatibleBaseUrl,
     detachedBounds: settings.detachedBounds ? { ...settings.detachedBounds } : null,
   };
 }
@@ -148,7 +150,7 @@ export interface AppState {
   dismissError: () => void;
   openSettings: () => void;
   closeSettings: () => void;
-  openSnipping: () => void;
+  openSnipping: () => Promise<void>;
   handleScreenshotHotkey: () => Promise<void>;
   closeSnipping: () => void;
 }
@@ -164,6 +166,41 @@ export function createAppStore(deps: AppDependencies): AppStore {
       activeAbortController?.abort();
       activeAbortController = null;
       set({ isStreaming: false, streamingContent: '' });
+    };
+
+    const runWithHiddenWindow = async <T>(action: () => Promise<T>): Promise<T> => {
+      let hidWindow = false;
+      try {
+        await deps.window.hideToTray();
+        hidWindow = true;
+        return await action();
+      } finally {
+        if (hidWindow) {
+          try {
+            await deps.window.showMainWindow();
+          } catch (err) {
+            set({ errorBanner: formatErrorMessage(err) });
+          }
+        }
+      }
+    };
+
+    const openSnippingWithFreshBackdrop = async () => {
+      let backdrop: CapturedImage | null = null;
+      try {
+        // Hide overlay before capturing so it never appears inside the backdrop.
+        await deps.window.hideToTray();
+        backdrop = await deps.capture.capturePrimaryScreen();
+      } catch {
+        backdrop = null;
+      }
+
+      set({ isSnipping: true, snippingBackdrop: backdrop });
+      try {
+        await deps.window.showMainWindow();
+      } catch (err) {
+        set({ errorBanner: formatErrorMessage(err) });
+      }
     };
 
     return {
@@ -289,6 +326,7 @@ export function createAppStore(deps: AppDependencies): AppStore {
           conversations: remaining,
           activeConversationId: nextActiveId,
           messages: nextMessages,
+          ...(wasActive ? { pendingAttachments: [] } : {}),
           errorBanner: null,
         });
       } catch (err) {
@@ -344,7 +382,7 @@ export function createAppStore(deps: AppDependencies): AppStore {
       }
 
       try {
-        const captured = await deps.capture.capturePrimaryScreen();
+        const captured = await runWithHiddenWindow(() => deps.capture.capturePrimaryScreen());
         get().attachScreenshot({
           mimeType: captured.mimeType,
           dataBase64: captured.dataBase64,
@@ -363,7 +401,7 @@ export function createAppStore(deps: AppDependencies): AppStore {
 
     async captureRegion(rect) {
       try {
-        const captured = await deps.capture.captureRegion(rect);
+        const captured = await runWithHiddenWindow(() => deps.capture.captureRegion(rect));
         get().attachScreenshot({
           mimeType: captured.mimeType,
           dataBase64: captured.dataBase64,
@@ -431,11 +469,24 @@ export function createAppStore(deps: AppDependencies): AppStore {
         pendingAttachments: [],
       });
 
+      let userMessageSaved = false;
+
       try {
         const result = await deps.orchestrator.sendMessage({
           conversationId,
           text: trimmed,
           attachments,
+          onUserMessageSaved: (userMessage) => {
+            userMessageSaved = true;
+            if (!isCurrentStream()) {
+              return;
+            }
+            set((state) => ({
+              messages: state.messages.some((m) => m.id === userMessage.id)
+                ? state.messages
+                : [...state.messages, userMessage],
+            }));
+          },
           onDelta: (accumulatedText) => {
             if (!isCurrentStream()) {
               return;
@@ -448,11 +499,16 @@ export function createAppStore(deps: AppDependencies): AppStore {
         if (!isCurrentStream()) {
           return;
         }
-        set((state) => ({
-          messages: [...state.messages, result.userMessage, result.assistantMessage],
-          isStreaming: false,
-          streamingContent: '',
-        }));
+        set((state) => {
+          const hasUserMessage = state.messages.some((m) => m.id === result.userMessage.id);
+          return {
+            messages: hasUserMessage
+              ? [...state.messages, result.assistantMessage]
+              : [...state.messages, result.userMessage, result.assistantMessage],
+            isStreaming: false,
+            streamingContent: '',
+          };
+        });
       } catch (err) {
         if (err instanceof LlmError && err.code === 'ABORTED') {
           if (!canRefreshAbortedStream()) {
@@ -479,7 +535,7 @@ export function createAppStore(deps: AppDependencies): AppStore {
         set({
           isStreaming: false,
           streamingContent: '',
-          pendingAttachments: attachments,
+          ...(userMessageSaved ? {} : { pendingAttachments: attachments }),
           errorBanner: formatErrorMessage(err),
         });
       } finally {
@@ -498,6 +554,7 @@ export function createAppStore(deps: AppDependencies): AppStore {
 
     async updateSettings(next) {
       const previous = get().settings;
+      const previousSupportsVision = get().activeModelSupportsVision;
       const optimistic = sanitizeSettings({ ...previous, ...next });
 
       set({
@@ -531,7 +588,11 @@ export function createAppStore(deps: AppDependencies): AppStore {
           ),
         });
       } catch (err) {
-        set({ errorBanner: formatErrorMessage(err) });
+        set({
+          settings: previous,
+          activeModelSupportsVision: previousSupportsVision,
+          errorBanner: formatErrorMessage(err),
+        });
       }
     },
 
@@ -628,25 +689,12 @@ export function createAppStore(deps: AppDependencies): AppStore {
       set({ isSettingsOpen: false });
     },
 
-    openSnipping() {
-      set({ isSnipping: true, snippingBackdrop: null });
+    async openSnipping() {
+      await openSnippingWithFreshBackdrop();
     },
 
     async handleScreenshotHotkey() {
-      let backdrop: CapturedImage | null = null;
-      try {
-        // Capture while the overlay is still hidden so it never appears inside the screenshot.
-        backdrop = await deps.capture.capturePrimaryScreen();
-      } catch {
-        backdrop = null;
-      }
-
-      set({ isSnipping: true, snippingBackdrop: backdrop });
-      try {
-        await deps.window.showMainWindow();
-      } catch (err) {
-        set({ errorBanner: formatErrorMessage(err) });
-      }
+      await openSnippingWithFreshBackdrop();
     },
 
     closeSnipping() {

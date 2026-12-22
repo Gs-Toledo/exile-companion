@@ -448,4 +448,54 @@ describe('LLM provider adapters', () => {
     expect(() => registry.get('nonexistent' as never)).toThrow(/nonexistent/);
     expect(new LlmError('UNKNOWN', 'ollama', 'x')).toBeInstanceOf(Error);
   });
+
+  it('redacts API keys before slicing HTTP error response bodies at 200 chars', async () => {
+    const secret = 'sk-boundary-secret-1234567890-abcdef';
+    const body = `${'x'.repeat(190)}${secret}${'y'.repeat(40)}`;
+
+    const openaiFetch = vi.fn<FetchFn>().mockResolvedValueOnce(new Response(body, { status: 500 }));
+    const openai = new OpenAiProvider(
+      {
+        id: 'openai',
+        displayName: 'OpenAI',
+        defaultBaseUrl: 'https://api.openai.com/v1',
+        requiresApiKey: true,
+        secretId: 'openai',
+      },
+      openaiFetch,
+    );
+    await expect(
+      openai.streamChat({ model: 'gpt-4o-mini', config: { apiKey: secret }, messages: [] }, () => {}),
+    ).rejects.toThrow(/\[REDACTED\]/);
+
+    const geminiFetch = vi.fn<FetchFn>().mockResolvedValueOnce(new Response(body, { status: 500 }));
+    const gemini = new GeminiProvider(geminiFetch);
+    let geminiErrMsg = '';
+    try {
+      await gemini.streamChat(
+        { model: 'gemini-2.5-flash', config: { apiKey: secret }, messages: [] },
+        () => {},
+      );
+    } catch (err) {
+      geminiErrMsg = err instanceof Error ? err.message : '';
+    }
+    expect(geminiErrMsg).toContain('[REDACTED]');
+    expect(geminiErrMsg).not.toContain('sk-boundary');
+
+    const anthropicFetch = vi
+      .fn<FetchFn>()
+      .mockResolvedValueOnce(new Response(body, { status: 500 }));
+    const anthropic = new AnthropicProvider(anthropicFetch);
+    let anthropicErrMsg = '';
+    try {
+      await anthropic.streamChat(
+        { model: 'claude-sonnet-4-20250514', config: { apiKey: secret }, messages: [] },
+        () => {},
+      );
+    } catch (err) {
+      anthropicErrMsg = err instanceof Error ? err.message : '';
+    }
+    expect(anthropicErrMsg).toContain('[REDACTED]');
+    expect(anthropicErrMsg).not.toContain('sk-boundary');
+  });
 });

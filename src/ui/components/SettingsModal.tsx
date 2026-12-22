@@ -41,8 +41,18 @@ export function SettingsModal({
   onRefreshOllamaModels,
   onClose,
 }: SettingsModalProps) {
+  const activeBaseUrl =
+    settings.activeProvider === 'openai-compatible'
+      ? settings.openaiCompatibleBaseUrl
+      : settings.ollamaBaseUrl;
+  const localBaseUrlLabel =
+    settings.activeProvider === 'openai-compatible'
+      ? 'URL base (OpenAI-compatível)'
+      : 'URL base do Ollama';
+
   const [modelDraft, setModelDraft] = useState(settings.activeModel);
-  const [baseUrlDraft, setBaseUrlDraft] = useState(settings.ollamaBaseUrl);
+  const [baseUrlDraft, setBaseUrlDraft] = useState(activeBaseUrl);
+  const [opacityDraft, setOpacityDraft] = useState(settings.overlayOpacity);
   const [apiKeyDraft, setApiKeyDraft] = useState('');
   const [toggleHotkeyDraft, setToggleHotkeyDraft] = useState(settings.toggleHotkey);
   const [screenshotHotkeyDraft, setScreenshotHotkeyDraft] = useState(settings.screenshotHotkey);
@@ -59,8 +69,12 @@ export function SettingsModal({
   }, [settings.activeModel]);
 
   useEffect(() => {
-    setBaseUrlDraft(settings.ollamaBaseUrl);
-  }, [settings.ollamaBaseUrl]);
+    setBaseUrlDraft(activeBaseUrl);
+  }, [activeBaseUrl]);
+
+  useEffect(() => {
+    setOpacityDraft(settings.overlayOpacity);
+  }, [settings.overlayOpacity]);
 
   useEffect(() => {
     setToggleHotkeyDraft(settings.toggleHotkey);
@@ -97,8 +111,19 @@ export function SettingsModal({
 
   const commitBaseUrl = () => {
     const trimmed = baseUrlDraft.trim();
-    if (trimmed && trimmed !== settings.ollamaBaseUrl) {
+    if (!trimmed || trimmed === activeBaseUrl) {
+      return;
+    }
+    if (settings.activeProvider === 'openai-compatible') {
+      onUpdateSettings({ openaiCompatibleBaseUrl: trimmed });
+    } else {
       onUpdateSettings({ ollamaBaseUrl: trimmed });
+    }
+  };
+
+  const commitOpacity = (value = opacityDraft) => {
+    if (value !== settings.overlayOpacity) {
+      onUpdateSettings({ overlayOpacity: value });
     }
   };
 
@@ -223,12 +248,12 @@ export function SettingsModal({
                 </div>
 
                 <div className="flex flex-col gap-1 text-parchment/90">
-                  <label htmlFor="local-base-url-input">URL base local</label>
+                  <label htmlFor="local-base-url-input">{localBaseUrlLabel}</label>
                   <div className="flex gap-2">
                     <input
                       id="local-base-url-input"
                       type="url"
-                      aria-label="URL base"
+                      aria-label={localBaseUrlLabel}
                       value={baseUrlDraft}
                       onChange={(event) => setBaseUrlDraft(event.target.value)}
                       onBlur={commitBaseUrl}
@@ -366,17 +391,19 @@ export function SettingsModal({
               </label>
 
               <label className="flex flex-col gap-1 text-parchment/90">
-                <span>Opacidade do overlay ({Math.round(settings.overlayOpacity * 100)}%)</span>
+                <span>Opacidade do overlay ({Math.round(opacityDraft * 100)}%)</span>
                 <input
                   type="range"
                   aria-label="Opacidade do overlay"
                   min={0.4}
                   max={1}
                   step={0.05}
-                  value={settings.overlayOpacity}
-                  onChange={(event) =>
-                    onUpdateSettings({ overlayOpacity: Number(event.target.value) })
-                  }
+                  value={opacityDraft}
+                  onChange={(event) => setOpacityDraft(Number(event.target.value))}
+                  onMouseUp={(event) => commitOpacity(Number(event.currentTarget.value))}
+                  onTouchEnd={(event) => commitOpacity(Number(event.currentTarget.value))}
+                  onKeyUp={(event) => commitOpacity(Number(event.currentTarget.value))}
+                  onBlur={(event) => commitOpacity(Number(event.currentTarget.value))}
                   className="mt-1.5 accent-[#c9a25e]"
                 />
               </label>

@@ -22,6 +22,7 @@ pub struct CapturedImage {
     pub data_base64: String,
     pub width: u32,
     pub height: u32,
+    pub source_rect: CaptureRect,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

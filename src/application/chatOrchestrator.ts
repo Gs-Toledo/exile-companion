@@ -11,12 +11,14 @@ import type { AppSettings } from '../domain/settings';
 import type { SystemPromptComposer } from './systemPromptComposer';
 
 const DEFAULT_MAX_HISTORY_MESSAGES = 20;
+export const OMITTED_IMAGE_NOTE = '[image omitted — active model does not support vision]';
 
 export interface SendMessageParams {
   conversationId: string;
   text: string;
   attachments?: ImageAttachment[];
   onDelta: (accumulatedText: string) => void;
+  onUserMessageSaved?: (userMessage: StoredMessage) => void;
   signal?: AbortSignal;
 }
 
@@ -33,11 +35,25 @@ export interface ChatOrchestratorDeps {
   maxHistoryMessages?: number;
 }
 
-function toLlmMessage(message: StoredMessage): LlmMessage {
+function toLlmMessage(message: StoredMessage, supportsVision: boolean): LlmMessage {
+  if (message.attachments.length === 0) {
+    return {
+      role: message.role,
+      content: message.content,
+    };
+  }
+
+  if (supportsVision) {
+    return {
+      role: message.role,
+      content: message.content,
+      attachments: message.attachments,
+    };
+  }
+
   return {
     role: message.role,
-    content: message.content,
-    ...(message.attachments.length > 0 ? { attachments: message.attachments } : {}),
+    content: `${message.content}\n${OMITTED_IMAGE_NOTE}`,
   };
 }
 
@@ -74,8 +90,9 @@ export class ChatOrchestrator {
 
     const settings = await this.storage.getSettings();
     const provider = this.providers.get(settings.activeProvider);
+    const supportsVision = provider.getCapabilities(settings.activeModel).supportsVision;
 
-    if (attachments.length > 0 && !provider.getCapabilities(settings.activeModel).supportsVision) {
+    if (attachments.length > 0 && !supportsVision) {
       throw new LlmError(
         'VISION_NOT_SUPPORTED',
         provider.id,
@@ -88,14 +105,18 @@ export class ChatOrchestrator {
     const recentHistory =
       this.maxHistoryMessages > 0 ? history.slice(-this.maxHistoryMessages) : [];
 
+    const hasAttachedImage =
+      supportsVision &&
+      (attachments.length > 0 || recentHistory.some((msg) => msg.attachments.length > 0));
+
     const systemPrompt = this.promptComposer.compose({
       language: settings.conversationLanguage,
-      hasAttachedImage: attachments.length > 0,
+      hasAttachedImage,
     });
 
     const llmMessages: LlmMessage[] = [
       { role: 'system', content: systemPrompt },
-      ...recentHistory.map(toLlmMessage),
+      ...recentHistory.map((msg) => toLlmMessage(msg, supportsVision)),
       {
         role: 'user',
         content: trimmedText,
@@ -109,6 +130,7 @@ export class ChatOrchestrator {
       content: trimmedText,
       attachments,
     });
+    params.onUserMessageSaved?.(userMessage);
 
     const assistantContent = await this.streamReply(
       provider,
@@ -143,9 +165,16 @@ export class ChatOrchestrator {
       );
     }
 
+    const baseUrl =
+      provider.id === 'ollama'
+        ? settings.ollamaBaseUrl
+        : provider.id === 'openai-compatible'
+          ? settings.openaiCompatibleBaseUrl
+          : undefined;
+
     return {
       apiKey,
-      ...(provider.id === 'ollama' ? { baseUrl: settings.ollamaBaseUrl } : {}),
+      ...(baseUrl !== undefined ? { baseUrl } : {}),
     };
   }
 

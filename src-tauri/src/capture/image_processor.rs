@@ -39,6 +39,7 @@ pub fn validate_and_clamp_rect(
 pub fn encode_rgba_to_captured_image(
     rgba: image::RgbaImage,
     max_edge: u32,
+    source_rect: CaptureRect,
 ) -> Result<CapturedImage, CaptureError> {
     let (width, height) = rgba.dimensions();
     if width == 0 || height == 0 || max_edge == 0 {
@@ -77,6 +78,7 @@ pub fn encode_rgba_to_captured_image(
         data_base64: base64::engine::general_purpose::STANDARD.encode(&png_bytes),
         width: out_width,
         height: out_height,
+        source_rect,
     })
 }
 
@@ -152,12 +154,30 @@ mod tests {
     #[test]
     fn test_downscales_oversized_image_preserving_aspect_ratio() {
         let rgba = solid_rgba(3840, 2160);
-        let captured = encode_rgba_to_captured_image(rgba, DEFAULT_MAX_IMAGE_EDGE)
+        let source_rect = CaptureRect {
+            x: 1920,
+            y: 0,
+            width: 3840,
+            height: 2160,
+        };
+        let captured = encode_rgba_to_captured_image(rgba, DEFAULT_MAX_IMAGE_EDGE, source_rect)
             .expect("oversized image should encode");
 
         assert_eq!(captured.mime_type, "image/png");
         assert_eq!(captured.width, 1600);
         assert_eq!(captured.height, 900);
+        assert_eq!(captured.source_rect, source_rect);
+
+        let serialized = serde_json::to_value(&captured).expect("serialize captured image");
+        assert_eq!(
+            serialized["sourceRect"],
+            serde_json::json!({
+                "x": 1920,
+                "y": 0,
+                "width": 3840,
+                "height": 2160
+            })
+        );
 
         let png_bytes = base64::engine::general_purpose::STANDARD
             .decode(&captured.data_base64)
@@ -171,11 +191,18 @@ mod tests {
     #[test]
     fn test_preserves_small_image_dimensions_without_upscaling() {
         let rgba = solid_rgba(400, 300);
-        let captured = encode_rgba_to_captured_image(rgba, DEFAULT_MAX_IMAGE_EDGE)
+        let source_rect = CaptureRect {
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 300,
+        };
+        let captured = encode_rgba_to_captured_image(rgba, DEFAULT_MAX_IMAGE_EDGE, source_rect)
             .expect("small image should encode");
 
         assert_eq!(captured.mime_type, "image/png");
         assert_eq!(captured.width, 400);
         assert_eq!(captured.height, 300);
+        assert_eq!(captured.source_rect, source_rect);
     }
 }

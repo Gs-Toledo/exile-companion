@@ -87,8 +87,15 @@ impl ScreenCapturer for XcapScreenCapturer {
         let infos: Vec<MonitorInfo> = monitors.iter().map(|(_, info)| info.clone()).collect();
         let idx = select_primary_index(&infos).ok_or(CaptureError::NoMonitorFound)?;
 
-        let rgba = monitors[idx].0.capture_image().map_err(map_capture_err)?;
-        encode_rgba_to_captured_image(rgba, DEFAULT_MAX_IMAGE_EDGE)
+        let (monitor, info) = &monitors[idx];
+        let rgba = monitor.capture_image().map_err(map_capture_err)?;
+        let source_rect = CaptureRect {
+            x: info.x,
+            y: info.y,
+            width: rgba.width(),
+            height: rgba.height(),
+        };
+        encode_rgba_to_captured_image(rgba, DEFAULT_MAX_IMAGE_EDGE, source_rect)
     }
 
     fn capture_region(&self, rect: CaptureRect) -> Result<CapturedImage, CaptureError> {
@@ -116,7 +123,13 @@ impl ScreenCapturer for XcapScreenCapturer {
         )
         .to_image();
 
-        encode_rgba_to_captured_image(cropped, DEFAULT_MAX_IMAGE_EDGE)
+        let source_rect = CaptureRect {
+            x: info.x.saturating_add(clamped.x),
+            y: info.y.saturating_add(clamped.y),
+            width: clamped.width,
+            height: clamped.height,
+        };
+        encode_rgba_to_captured_image(cropped, DEFAULT_MAX_IMAGE_EDGE, source_rect)
     }
 }
 

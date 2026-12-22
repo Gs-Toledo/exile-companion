@@ -70,11 +70,15 @@ fn find_intersecting_monitor<'a>(
 pub fn resolve_detached_rect(saved: Option<&WindowRect>, monitors: &[MonitorInfo]) -> WindowRect {
     if let Some(rect) = saved {
         if let Some(monitor) = find_intersecting_monitor(rect, monitors) {
+            let width = rect.width.min(monitor.width);
+            let height = rect.height.min(monitor.height);
+            let max_x = monitor.x + (monitor.width - width) as i32;
+            let max_y = monitor.y + (monitor.height - height) as i32;
             return WindowRect {
-                x: rect.x,
-                y: rect.y,
-                width: rect.width.min(monitor.width),
-                height: rect.height.min(monitor.height),
+                x: rect.x.clamp(monitor.x, max_x),
+                y: rect.y.clamp(monitor.y, max_y),
+                width,
+                height,
             };
         }
     }
@@ -231,6 +235,47 @@ mod tests {
                 y: 0,
                 width: 400,
                 height: 600,
+            }
+        );
+    }
+
+    #[test]
+    fn test_detached_rect_clamps_negative_y_and_overhanging_saved_rect_into_monitor() {
+        let primary = monitor(1, 0, 0, 1920, 1080, true);
+        let top_offscreen = WindowRect {
+            x: 1700,
+            y: -150,
+            width: 520,
+            height: 800,
+        };
+
+        let resolved = resolve_detached_rect(Some(&top_offscreen), &[primary]);
+
+        assert_eq!(
+            resolved,
+            WindowRect {
+                x: 1400,
+                y: 0,
+                width: 520,
+                height: 800,
+            }
+        );
+
+        let bottom_overhang = WindowRect {
+            x: -80,
+            y: 600,
+            width: 520,
+            height: 800,
+        };
+        let primary = monitor(1, 0, 0, 1920, 1080, true);
+        let resolved_bottom = resolve_detached_rect(Some(&bottom_overhang), &[primary]);
+        assert_eq!(
+            resolved_bottom,
+            WindowRect {
+                x: 0,
+                y: 280,
+                width: 520,
+                height: 800,
             }
         );
     }
