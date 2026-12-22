@@ -62,6 +62,7 @@ pub fn run() {
             commands::capture::read_clipboard_text,
             commands::window::set_window_mode,
             commands::window::get_window_mode,
+            commands::window::show_main_window,
             commands::window::hide_to_tray,
             commands::window::toggle_main_window,
             commands::window::set_dock_side,

@@ -1,3 +1,4 @@
+pub mod bounds_tracker;
 pub mod hotkeys;
 pub mod layout;
 
@@ -41,11 +42,12 @@ fn list_monitors_best_effort(app: &AppHandle) -> Vec<MonitorInfo> {
 }
 
 fn set_window_rect(window: &WebviewWindow, rect: WindowRect) -> Result<(), String> {
-    window
-        .set_size(PhysicalSize::new(rect.width, rect.height))
-        .map_err(|err| err.to_string())?;
+    // Move to the destination monitor before resizing so mixed-DPI WM_DPICHANGED fires first.
     window
         .set_position(PhysicalPosition::new(rect.x, rect.y))
+        .map_err(|err| err.to_string())?;
+    window
+        .set_size(PhysicalSize::new(rect.width, rect.height))
         .map_err(|err| err.to_string())
 }
 
@@ -87,13 +89,30 @@ fn configure_window_for_mode(
     }
 }
 
-fn persist_detached_bounds_if_detached(app: &AppHandle, window: &WebviewWindow) {
+fn persist_detached_bounds_rect(app: &AppHandle, rect: WindowRect) {
     let state = app.state::<AppState>();
     let Ok(mut settings) = state.settings_repo.get_settings() else {
         return;
     };
 
-    if settings.window_mode != WindowMode::Detached {
+    if settings.detached_bounds == Some(rect) {
+        return;
+    }
+
+    settings.detached_bounds = Some(rect);
+    let _ = state.settings_repo.update_settings(&settings);
+}
+
+pub fn flush_detached_bounds(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if let Some(rect) = state.take_pending_detached_bounds() {
+        persist_detached_bounds_rect(app, rect);
+    }
+}
+
+fn persist_detached_bounds_if_detached(app: &AppHandle, window: &WebviewWindow) {
+    let state = app.state::<AppState>();
+    if !state.is_tracking_detached() {
         return;
     }
 
@@ -101,7 +120,8 @@ fn persist_detached_bounds_if_detached(app: &AppHandle, window: &WebviewWindow) 
         return;
     }
 
-    let (Ok(position), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+    // Read inner_size to match set_size (inner dimensions) while keeping outer_position.
+    let (Ok(position), Ok(size)) = (window.outer_position(), window.inner_size()) else {
         return;
     };
 
@@ -116,12 +136,9 @@ fn persist_detached_bounds_if_detached(app: &AppHandle, window: &WebviewWindow) 
         height: size.height,
     };
 
-    if settings.detached_bounds == Some(rect) {
-        return;
+    if let Some(rect_to_persist) = state.record_detached_bounds(rect) {
+        persist_detached_bounds_rect(app, rect_to_persist);
     }
-
-    settings.detached_bounds = Some(rect);
-    let _ = state.settings_repo.update_settings(&settings);
 }
 
 pub fn show_and_focus_main_window(app: &AppHandle) -> Result<(), String> {
@@ -132,6 +149,7 @@ pub fn show_and_focus_main_window(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn hide_main_window(app: &AppHandle) -> Result<(), String> {
+    flush_detached_bounds(app);
     let window = main_window(app)?;
     window.hide().map_err(|err| err.to_string())
 }
@@ -139,6 +157,7 @@ pub fn hide_main_window(app: &AppHandle) -> Result<(), String> {
 pub fn toggle_main_window_visibility(app: &AppHandle) -> Result<bool, String> {
     let window = main_window(app)?;
     if window.is_visible().unwrap_or(false) {
+        flush_detached_bounds(app);
         window.hide().map_err(|err| err.to_string())?;
         Ok(false)
     } else {
@@ -150,6 +169,8 @@ pub fn toggle_main_window_visibility(app: &AppHandle) -> Result<bool, String> {
 }
 
 pub fn apply_window_mode(app: &AppHandle, mode: WindowMode) -> Result<WindowMode, String> {
+    flush_detached_bounds(app);
+
     let state = app.state::<AppState>();
     let mut settings = state
         .settings_repo
@@ -160,7 +181,9 @@ pub fn apply_window_mode(app: &AppHandle, mode: WindowMode) -> Result<WindowMode
 
     match mode {
         WindowMode::OverlayDrawer => {
-            // Persist before moving/resizing so OS events do not overwrite detached_bounds.
+            // Switch tracker mode and persist before moving/resizing so OS events do not
+            // overwrite detached_bounds or hit SQLite during the transition.
+            state.set_tracked_window_mode(mode);
             settings.window_mode = mode;
             state
                 .settings_repo
@@ -189,6 +212,7 @@ pub fn apply_window_mode(app: &AppHandle, mode: WindowMode) -> Result<WindowMode
                 .settings_repo
                 .update_settings(&settings)
                 .map_err(|err| err.to_string())?;
+            state.sync_bounds_tracker(mode, settings.detached_bounds);
         }
     }
 
@@ -278,6 +302,7 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
                 let _ = apply_window_mode(app, next_mode);
             }
             MENU_QUIT_ID => {
+                flush_detached_bounds(app);
                 app.exit(0);
             }
             _ => {}
@@ -308,6 +333,7 @@ pub fn setup_window_events(app: &AppHandle) -> Result<(), String> {
     window.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
+            flush_detached_bounds(&app_handle);
             let _ = window_clone.hide();
         }
         WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
@@ -339,6 +365,7 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         settings.detached_bounds.as_ref(),
         &monitors,
     );
+    state.sync_bounds_tracker(settings.window_mode, settings.detached_bounds);
 
     let _ = register_and_store_hotkeys(app, &settings.toggle_hotkey, &settings.screenshot_hotkey);
     Ok(())

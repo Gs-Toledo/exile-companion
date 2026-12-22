@@ -2,9 +2,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
-use super::{
-    show_and_focus_main_window, toggle_main_window_visibility, EVENT_HOTKEY_SCREENSHOT_TRIGGERED,
-};
+use super::{toggle_main_window_visibility, EVENT_HOTKEY_SCREENSHOT_TRIGGERED};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,7 +82,6 @@ impl HotkeyBackend for TauriHotkeyBackend {
                         let _ = toggle_main_window_visibility(app);
                     }
                     HotkeyAction::CaptureScreenshot => {
-                        let _ = show_and_focus_main_window(app);
                         let _ = app.emit(EVENT_HOTKEY_SCREENSHOT_TRIGGERED, ());
                     }
                 }

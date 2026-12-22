@@ -5,7 +5,7 @@ use crate::types::{DockSide, WindowMode};
 use crate::window_manager::hotkeys::HotkeyRegistrationReport;
 use crate::window_manager::{
     apply_dock_side, apply_window_mode, hide_main_window, register_and_store_hotkeys,
-    toggle_main_window_visibility,
+    show_and_focus_main_window, toggle_main_window_visibility,
 };
 
 #[tauri::command]
@@ -20,6 +20,11 @@ pub fn get_window_mode(state: State<'_, AppState>) -> Result<WindowMode, String>
         .get_settings()
         .map(|settings| settings.window_mode)
         .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn show_main_window(app: AppHandle) -> Result<(), String> {
+    show_and_focus_main_window(&app)
 }
 
 #[tauri::command]
