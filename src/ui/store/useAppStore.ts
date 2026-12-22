@@ -159,7 +159,14 @@ export function createAppStore(deps: AppDependencies): AppStore {
   let activeAbortController: AbortController | null = null;
   const availableProviders = deps.providers.list();
 
-  return create<AppState>()((set, get) => ({
+  return create<AppState>()((set, get) => {
+    const abortActiveStream = () => {
+      activeAbortController?.abort();
+      activeAbortController = null;
+      set({ isStreaming: false, streamingContent: '' });
+    };
+
+    return {
     settings: INITIAL_SETTINGS,
     conversations: [],
     activeConversationId: null,
@@ -229,6 +236,7 @@ export function createAppStore(deps: AppDependencies): AppStore {
     },
 
     async createNewConversation() {
+      abortActiveStream();
       const title =
         get().settings.conversationLanguage === 'en' ? 'New chat' : 'Nova conversa';
       try {
@@ -247,6 +255,7 @@ export function createAppStore(deps: AppDependencies): AppStore {
     },
 
     async selectConversation(id) {
+      abortActiveStream();
       try {
         const messages = await deps.storage.getMessages(id);
         set({
@@ -261,6 +270,9 @@ export function createAppStore(deps: AppDependencies): AppStore {
     },
 
     async deleteConversation(id) {
+      if (get().activeConversationId === id) {
+        abortActiveStream();
+      }
       try {
         await deps.storage.deleteConversation(id);
         const remaining = get().conversations.filter((conv) => conv.id !== id);
@@ -405,6 +417,12 @@ export function createAppStore(deps: AppDependencies): AppStore {
 
       const controller = new AbortController();
       activeAbortController = controller;
+      const isCurrentStream = () =>
+        activeAbortController === controller &&
+        get().activeConversationId === conversationId &&
+        !controller.signal.aborted;
+      const canRefreshAbortedStream = () =>
+        activeAbortController === controller && get().activeConversationId === conversationId;
 
       set({
         isStreaming: true,
@@ -419,11 +437,17 @@ export function createAppStore(deps: AppDependencies): AppStore {
           text: trimmed,
           attachments,
           onDelta: (accumulatedText) => {
+            if (!isCurrentStream()) {
+              return;
+            }
             set({ streamingContent: accumulatedText });
           },
           signal: controller.signal,
         });
 
+        if (!isCurrentStream()) {
+          return;
+        }
         set((state) => ({
           messages: [...state.messages, result.userMessage, result.assistantMessage],
           isStreaming: false,
@@ -431,15 +455,27 @@ export function createAppStore(deps: AppDependencies): AppStore {
         }));
       } catch (err) {
         if (err instanceof LlmError && err.code === 'ABORTED') {
+          if (!canRefreshAbortedStream()) {
+            return;
+          }
           try {
             const refreshed = await deps.storage.getMessages(conversationId);
+            if (!canRefreshAbortedStream()) {
+              return;
+            }
             set({ messages: refreshed, isStreaming: false, streamingContent: '' });
           } catch {
+            if (!canRefreshAbortedStream()) {
+              return;
+            }
             set({ isStreaming: false, streamingContent: '' });
           }
           return;
         }
 
+        if (!isCurrentStream()) {
+          return;
+        }
         set({
           isStreaming: false,
           streamingContent: '',
@@ -454,30 +490,46 @@ export function createAppStore(deps: AppDependencies): AppStore {
     },
 
     cancelStream() {
+      // Keep activeAbortController pointing to this request until it settles so an ABORTED
+      // catch can still refresh the saved user message unless superseded by a new stream or switch.
       activeAbortController?.abort();
-      activeAbortController = null;
       set({ isStreaming: false, streamingContent: '' });
     },
 
     async updateSettings(next) {
       const previous = get().settings;
-      const merged = sanitizeSettings({ ...previous, ...next });
-      const supportsVision = computeSupportsVision(
-        deps.providers,
-        merged.activeProvider,
-        merged.activeModel,
-      );
+      const optimistic = sanitizeSettings({ ...previous, ...next });
 
       set({
-        settings: merged,
-        activeModelSupportsVision: supportsVision,
+        settings: optimistic,
+        activeModelSupportsVision: computeSupportsVision(
+          deps.providers,
+          optimistic.activeProvider,
+          optimistic.activeModel,
+        ),
       });
 
       try {
-        if (merged.dockSide !== previous.dockSide) {
-          await deps.window.setDockSide(merged.dockSide);
+        if (next.dockSide !== undefined && next.dockSide !== previous.dockSide) {
+          await deps.window.setDockSide(next.dockSide);
         }
+        const latest = sanitizeSettings(await deps.storage.getSettings());
+        const merged = sanitizeSettings({
+          ...latest,
+          ...next,
+          detachedBounds:
+            next.detachedBounds !== undefined ? next.detachedBounds : latest.detachedBounds,
+          windowMode: next.windowMode !== undefined ? next.windowMode : latest.windowMode,
+        });
         await deps.storage.updateSettings(merged);
+        set({
+          settings: merged,
+          activeModelSupportsVision: computeSupportsVision(
+            deps.providers,
+            merged.activeProvider,
+            merged.activeModel,
+          ),
+        });
       } catch (err) {
         set({ errorBanner: formatErrorMessage(err) });
       }
@@ -486,8 +538,15 @@ export function createAppStore(deps: AppDependencies): AppStore {
     async updateHotkeys(toggleHotkey, screenshotHotkey) {
       try {
         const report = await deps.window.updateHotkeys(toggleHotkey, screenshotHotkey);
-        set({ hotkeyConflicts: report.conflicts });
-        await get().updateSettings({ toggleHotkey, screenshotHotkey });
+        set((state) => ({
+          settings: {
+            ...state.settings,
+            toggleHotkey,
+            screenshotHotkey,
+          },
+          hotkeyConflicts: report.conflicts,
+          errorBanner: null,
+        }));
       } catch (err) {
         set({ errorBanner: formatErrorMessage(err) });
       }
@@ -593,5 +652,6 @@ export function createAppStore(deps: AppDependencies): AppStore {
     closeSnipping() {
       set({ isSnipping: false, snippingBackdrop: null });
     },
-  }));
+  };
+  });
 }

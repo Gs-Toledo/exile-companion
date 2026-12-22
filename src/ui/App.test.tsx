@@ -2,11 +2,12 @@ import '@testing-library/jest-dom/vitest';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { App } from '../App';
+import { App, type AppEventListener } from '../App';
 import { ChatOrchestrator } from '../application/chatOrchestrator';
 import { SystemPromptComposer } from '../application/systemPromptComposer';
 import type { ConversationSummary, StoredMessage } from '../domain/chat';
-import type { ProviderSecretId } from '../domain/llm';
+import { TAURI_EVENTS } from '../domain/constants';
+import { LlmError, type ProviderSecretId } from '../domain/llm';
 import type { CapturePort, SecretsPort, StoragePort, WindowPort } from '../domain/ports';
 import type { AppSettings, HotkeyRegistrationReport, WindowMode } from '../domain/settings';
 import { createDefaultProviderRegistry } from '../infrastructure/llm/providerRegistry';
@@ -49,6 +50,11 @@ function createTestHarness(options: TestHarnessOptions = {}) {
     },
   ];
   const messages: StoredMessage[] = options.messages ?? [];
+  const messagesByConversation = new Map<string, StoredMessage[]>();
+  const firstConversationId = conversations[0]?.id;
+  if (firstConversationId) {
+    messagesByConversation.set(firstConversationId, [...messages]);
+  }
   const hotkeyReport: HotkeyRegistrationReport = options.hotkeyReport ?? {
     toggleRegistered: true,
     screenshotRegistered: true,
@@ -69,16 +75,21 @@ function createTestHarness(options: TestHarnessOptions = {}) {
         updatedAt: '2026-12-22T00:01:00.000Z',
       };
       conversations.unshift(created);
+      messagesByConversation.set(created.id, []);
       return created;
     }),
-    getMessages: vi.fn(async () => [...messages]),
+    getMessages: vi.fn(async (conversationId: string) => [
+      ...(messagesByConversation.get(conversationId) ?? []),
+    ]),
     saveMessage: vi.fn(async (msg) => {
+      const list = messagesByConversation.get(msg.conversationId) ?? [];
       const stored: StoredMessage = {
-        id: `msg-${messages.length + 1}`,
+        id: `msg-${list.length + 1}`,
         ...msg,
         createdAt: '2026-12-22T00:02:00.000Z',
       };
-      messages.push(stored);
+      list.push(stored);
+      messagesByConversation.set(msg.conversationId, list);
       return stored;
     }),
     deleteConversation: vi.fn(async () => {}),
@@ -146,7 +157,21 @@ function createTestHarness(options: TestHarnessOptions = {}) {
     providers,
   });
 
-  return { store, storage, secrets, capture, windowPort, providers };
+  return {
+    store,
+    storage,
+    secrets,
+    capture,
+    windowPort,
+    providers,
+    orchestrator,
+    setBackendSettings: (patch: Partial<AppSettings>) => {
+      currentSettings = { ...currentSettings, ...patch };
+    },
+    seedMessages: (conversationId: string, seeded: StoredMessage[]) => {
+      messagesByConversation.set(conversationId, [...seeded]);
+    },
+  };
 }
 
 afterEach(() => {
@@ -286,5 +311,253 @@ describe('Exile Companion UI', () => {
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Alt+Space');
     expect(screen.getByRole('button', { name: /abrir configurações/i })).toBeInTheDocument();
+  });
+
+  it('renders hotkey conflict banner from a HOTKEY_CONFLICT HotkeyRegistrationReport event payload', async () => {
+    const { store } = createTestHarness();
+    await store.getState().initialize();
+
+    const handlers = new Map<string, (event: { payload: unknown }) => void>();
+    const eventListener: AppEventListener = async (event, handler) => {
+      handlers.set(event, handler as (event: { payload: unknown }) => void);
+      return () => {
+        handlers.delete(event);
+      };
+    };
+
+    render(<App store={store} eventListener={eventListener} />);
+
+    await waitFor(() => {
+      expect(handlers.has(TAURI_EVENTS.HOTKEY_CONFLICT)).toBe(true);
+    });
+
+    const report: HotkeyRegistrationReport = {
+      toggleRegistered: false,
+      screenshotRegistered: true,
+      conflicts: ['Alt+Space'],
+    };
+    act(() => {
+      handlers.get(TAURI_EVENTS.HOTKEY_CONFLICT)?.({ payload: report });
+    });
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Alt+Space');
+    expect(store.getState().hotkeyConflicts).toEqual(['Alt+Space']);
+  });
+
+  it('updateSettings preserves backend-updated detachedBounds and windowMode', async () => {
+    const { store, storage, setBackendSettings } = createTestHarness({
+      settings: { windowMode: 'overlayDrawer', detachedBounds: null, overlayOpacity: 0.9 },
+    });
+    await store.getState().initialize();
+
+    const updatedBounds = { x: 1920, y: 40, width: 960, height: 720 };
+    setBackendSettings({ detachedBounds: updatedBounds, windowMode: 'detached' });
+
+    await store.getState().updateSettings({ overlayOpacity: 0.7 });
+
+    expect(storage.getSettings).toHaveBeenCalledTimes(2);
+    expect(storage.updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        overlayOpacity: 0.7,
+        detachedBounds: updatedBounds,
+        windowMode: 'detached',
+      }),
+    );
+    expect(store.getState().settings.detachedBounds).toEqual(updatedBounds);
+    expect(store.getState().settings.windowMode).toBe('detached');
+  });
+
+  it('updateHotkeys updates local state without redundantly writing settings to storage', async () => {
+    const { store, storage, windowPort } = createTestHarness();
+    await store.getState().initialize();
+    vi.mocked(storage.updateSettings).mockClear();
+
+    const report: HotkeyRegistrationReport = {
+      toggleRegistered: false,
+      screenshotRegistered: true,
+      conflicts: ['Ctrl+Shift+Space'],
+    };
+    vi.mocked(windowPort.updateHotkeys).mockResolvedValueOnce(report);
+
+    await store.getState().updateHotkeys('Ctrl+Shift+Space', 'Alt+Shift+S');
+
+    expect(windowPort.updateHotkeys).toHaveBeenCalledWith('Ctrl+Shift+Space', 'Alt+Shift+S');
+    expect(storage.updateSettings).not.toHaveBeenCalled();
+    expect(store.getState().settings.toggleHotkey).toBe('Ctrl+Shift+Space');
+    expect(store.getState().settings.screenshotHotkey).toBe('Alt+Shift+S');
+    expect(store.getState().hotkeyConflicts).toEqual(['Ctrl+Shift+Space']);
+  });
+
+  it('canceling and immediately resending prevents the stale stream from clobbering the new stream', async () => {
+    const { store, orchestrator } = createTestHarness();
+    await store.getState().initialize();
+
+    interface DeferredCall {
+      onDelta: (text: string) => void;
+      resolve: (value: { userMessage: StoredMessage; assistantMessage: StoredMessage }) => void;
+      reject: (err: unknown) => void;
+      signal?: AbortSignal;
+    }
+    const calls: DeferredCall[] = [];
+    vi.spyOn(orchestrator, 'sendMessage').mockImplementation((params) => {
+      return new Promise((resolve, reject) => {
+        calls.push({
+          onDelta: params.onDelta,
+          resolve,
+          reject,
+          signal: params.signal,
+        });
+      });
+    });
+
+    const firstPromise = store.getState().sendMessage('First');
+    calls[0].onDelta('Old partial');
+    expect(store.getState().streamingContent).toBe('Old partial');
+
+    store.getState().cancelStream();
+    expect(calls[0].signal?.aborted).toBe(true);
+
+    const secondPromise = store.getState().sendMessage('Second');
+    calls[1].onDelta('New partial');
+    expect(store.getState().isStreaming).toBe(true);
+    expect(store.getState().streamingContent).toBe('New partial');
+
+    // Late delta and abort rejection from the first stream must be ignored.
+    calls[0].onDelta('Stale overwrite');
+    calls[0].reject(new LlmError('ABORTED', 'ollama', 'aborted'));
+    await firstPromise;
+
+    expect(store.getState().isStreaming).toBe(true);
+    expect(store.getState().streamingContent).toBe('New partial');
+    expect(store.getState().messages).toEqual([]);
+
+    const user2: StoredMessage = {
+      id: 'u2',
+      conversationId: 'conv-1',
+      role: 'user',
+      content: 'Second',
+      attachments: [],
+      createdAt: '2026-12-22T00:03:00.000Z',
+    };
+    const assistant2: StoredMessage = {
+      id: 'a2',
+      conversationId: 'conv-1',
+      role: 'assistant',
+      content: 'New final',
+      attachments: [],
+      createdAt: '2026-12-22T00:03:01.000Z',
+    };
+    calls[1].resolve({ userMessage: user2, assistantMessage: assistant2 });
+    await secondPromise;
+
+    expect(store.getState().isStreaming).toBe(false);
+    expect(store.getState().streamingContent).toBe('');
+    expect(store.getState().messages).toEqual([user2, assistant2]);
+  });
+
+  it('switching, creating, or deleting the active conversation mid-stream aborts and isolates messages', async () => {
+    const conv2Message: StoredMessage = {
+      id: 'c2-m1',
+      conversationId: 'conv-2',
+      role: 'assistant',
+      content: 'Existing conv-2 message',
+      attachments: [],
+      createdAt: '2026-12-22T00:00:30.000Z',
+    };
+    const { store, orchestrator, seedMessages } = createTestHarness({
+      conversations: [
+        {
+          id: 'conv-1',
+          title: 'Conv 1',
+          createdAt: '2026-12-22T00:00:00.000Z',
+          updatedAt: '2026-12-22T00:00:00.000Z',
+        },
+        {
+          id: 'conv-2',
+          title: 'Conv 2',
+          createdAt: '2026-12-22T00:00:00.000Z',
+          updatedAt: '2026-12-22T00:00:00.000Z',
+        },
+      ],
+    });
+    seedMessages('conv-2', [conv2Message]);
+    await store.getState().initialize();
+
+    const calls: Array<{
+      onDelta: (text: string) => void;
+      resolve: (value: { userMessage: StoredMessage; assistantMessage: StoredMessage }) => void;
+      signal?: AbortSignal;
+    }> = [];
+    vi.spyOn(orchestrator, 'sendMessage').mockImplementation((params) => {
+      return new Promise((resolve) => {
+        calls.push({ onDelta: params.onDelta, resolve, signal: params.signal });
+      });
+    });
+
+    // Switch conversation mid-stream
+    const switchStream = store.getState().sendMessage('Message in conv-1');
+    await store.getState().selectConversation('conv-2');
+    expect(calls[0].signal?.aborted).toBe(true);
+    expect(store.getState().activeConversationId).toBe('conv-2');
+    expect(store.getState().isStreaming).toBe(false);
+
+    calls[0].onDelta('Leak from conv-1');
+    calls[0].resolve({
+      userMessage: { ...conv2Message, id: 'c1-u1', conversationId: 'conv-1', role: 'user' },
+      assistantMessage: { ...conv2Message, id: 'c1-a1', conversationId: 'conv-1' },
+    });
+    await switchStream;
+
+    expect(store.getState().messages).toEqual([conv2Message]);
+    expect(store.getState().streamingContent).toBe('');
+
+    // Create new conversation mid-stream
+    const createStream = store.getState().sendMessage('Message in conv-2');
+    await store.getState().createNewConversation();
+    expect(calls[1].signal?.aborted).toBe(true);
+    expect(store.getState().isStreaming).toBe(false);
+    const createdConvId = store.getState().activeConversationId;
+    calls[1].resolve({
+      userMessage: { ...conv2Message, id: 'c2-u2', conversationId: 'conv-2', role: 'user' },
+      assistantMessage: { ...conv2Message, id: 'c2-a2', conversationId: 'conv-2' },
+    });
+    await createStream;
+    expect(store.getState().messages).toEqual([]);
+
+    // Delete active conversation mid-stream
+    const deleteStream = store.getState().sendMessage('Message in created conv');
+    await store.getState().deleteConversation(createdConvId!);
+    expect(calls[2].signal?.aborted).toBe(true);
+    expect(store.getState().isStreaming).toBe(false);
+    calls[2].resolve({
+      userMessage: { ...conv2Message, id: 'c3-u1', conversationId: createdConvId!, role: 'user' },
+      assistantMessage: { ...conv2Message, id: 'c3-a1', conversationId: createdConvId! },
+    });
+    await deleteStream;
+    expect(store.getState().activeConversationId).toBe('conv-1');
+    expect(store.getState().messages).toEqual([]);
+  });
+
+  it('applies overlayOpacity only to the drawer shell so SettingsModal and SnippingOverlay are not dimmed', async () => {
+    const { store } = createTestHarness({
+      settings: { windowMode: 'overlayDrawer', overlayOpacity: 0.4 },
+    });
+    await store.getState().initialize();
+
+    act(() => {
+      store.getState().openSettings();
+      store.getState().openSnipping();
+    });
+
+    render(<App store={store} />);
+
+    const shell = screen.getByTestId('overlay-shell');
+    const settingsDialog = screen.getByRole('dialog', { name: /configurações/i });
+    const snippingDialog = screen.getByRole('dialog', { name: /captura de tela/i });
+
+    expect(shell).toHaveStyle({ opacity: '0.4' });
+    expect(shell).not.toContainElement(settingsDialog);
+    expect(shell).not.toContainElement(snippingDialog);
   });
 });

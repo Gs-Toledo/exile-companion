@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { ChatOrchestrator } from './application/chatOrchestrator';
 import { SystemPromptComposer } from './application/systemPromptComposer';
 import { TAURI_EVENTS } from './domain/constants';
-import type { WindowMode } from './domain/settings';
+import type { HotkeyRegistrationReport, WindowMode } from './domain/settings';
 import { TauriCaptureClient } from './infrastructure/ipc/captureClient';
 import { TauriSecretsClient } from './infrastructure/ipc/secretsClient';
 import { TauriStorageClient } from './infrastructure/ipc/storageClient';
@@ -42,11 +42,36 @@ function getProductionStore(): AppStore {
   return defaultProductionStore;
 }
 
-export interface AppProps {
-  store?: AppStore;
+export type AppEventListener = <T>(
+  event: string,
+  handler: (event: { payload: T }) => void,
+) => Promise<UnlistenFn>;
+
+export async function subscribeToTauriEvents(
+  store: AppStore,
+  listenFn: AppEventListener,
+): Promise<UnlistenFn[]> {
+  const unlistenMode = await listenFn<WindowMode>(TAURI_EVENTS.WINDOW_MODE_CHANGED, (event) => {
+    store.getState().setWindowModeFromEvent(event.payload);
+  });
+  const unlistenShot = await listenFn<unknown>(TAURI_EVENTS.HOTKEY_SCREENSHOT_TRIGGERED, () => {
+    void store.getState().handleScreenshotHotkey();
+  });
+  const unlistenConflict = await listenFn<HotkeyRegistrationReport>(
+    TAURI_EVENTS.HOTKEY_CONFLICT,
+    (event) => {
+      store.getState().setHotkeyConflicts(event.payload.conflicts);
+    },
+  );
+  return [unlistenMode, unlistenShot, unlistenConflict];
 }
 
-export function App({ store: injectedStore }: AppProps) {
+export interface AppProps {
+  store?: AppStore;
+  eventListener?: AppEventListener;
+}
+
+export function App({ store: injectedStore, eventListener }: AppProps) {
   const store = useMemo(() => injectedStore ?? getProductionStore(), [injectedStore]);
   const state = store();
 
@@ -74,7 +99,10 @@ export function App({ store: injectedStore }: AppProps) {
   }, [store]);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
+    const listenFn =
+      eventListener ??
+      (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window ? listen : null);
+    if (!listenFn) {
       return;
     }
 
@@ -83,26 +111,14 @@ export function App({ store: injectedStore }: AppProps) {
 
     const subscribe = async () => {
       try {
-        const unlistenMode = await listen<WindowMode>(
-          TAURI_EVENTS.WINDOW_MODE_CHANGED,
-          (event) => {
-            store.getState().setWindowModeFromEvent(event.payload);
-          },
-        );
-        const unlistenShot = await listen(TAURI_EVENTS.HOTKEY_SCREENSHOT_TRIGGERED, () => {
-          void store.getState().handleScreenshotHotkey();
-        });
-        const unlistenConflict = await listen<string[]>(TAURI_EVENTS.HOTKEY_CONFLICT, (event) => {
-          store.getState().setHotkeyConflicts(event.payload);
-        });
-
+        const registered = await subscribeToTauriEvents(store, listenFn);
         if (cancelled) {
-          unlistenMode();
-          unlistenShot();
-          unlistenConflict();
+          for (const unlisten of registered) {
+            unlisten();
+          }
           return;
         }
-        unlisteners.push(unlistenMode, unlistenShot, unlistenConflict);
+        unlisteners.push(...registered);
       } catch {
         // Safely no-op outside Tauri webview runtime.
       }
@@ -115,7 +131,7 @@ export function App({ store: injectedStore }: AppProps) {
         unlisten();
       }
     };
-  }, [store]);
+  }, [store, eventListener]);
 
   const activeProvider = state.availableProviders.find(
     (item) => item.id === state.settings.activeProvider,
@@ -126,42 +142,45 @@ export function App({ store: injectedStore }: AppProps) {
       : 1;
 
   return (
-    <div
-      style={{ opacity: rootOpacity }}
-      className="poe-shell flex h-screen w-full flex-col overflow-hidden text-parchment transition-opacity duration-150"
-    >
-      <HeaderBar
-        windowMode={state.settings.windowMode}
-        conversations={state.conversations}
-        activeConversationId={state.activeConversationId}
-        activeProvider={activeProvider}
-        activeModel={state.settings.activeModel}
-        onNewConversation={() => void state.createNewConversation()}
-        onSelectConversation={(id) => void state.selectConversation(id)}
-        onDeleteConversation={(id) => void state.deleteConversation(id)}
-        onToggleWindowMode={() => void state.toggleWindowMode()}
-        onOpenSettings={state.openSettings}
-        onHideToTray={() => void state.hideToTray()}
-      />
+    <>
+      <div
+        data-testid="overlay-shell"
+        style={{ opacity: rootOpacity }}
+        className="poe-shell flex h-screen w-full flex-col overflow-hidden text-parchment transition-opacity duration-150"
+      >
+        <HeaderBar
+          windowMode={state.settings.windowMode}
+          conversations={state.conversations}
+          activeConversationId={state.activeConversationId}
+          activeProvider={activeProvider}
+          activeModel={state.settings.activeModel}
+          onNewConversation={() => void state.createNewConversation()}
+          onSelectConversation={(id) => void state.selectConversation(id)}
+          onDeleteConversation={(id) => void state.deleteConversation(id)}
+          onToggleWindowMode={() => void state.toggleWindowMode()}
+          onOpenSettings={state.openSettings}
+          onHideToTray={() => void state.hideToTray()}
+        />
 
-      <ChatPanel
-        messages={state.messages}
-        pendingAttachments={state.pendingAttachments}
-        streamingContent={state.streamingContent}
-        isStreaming={state.isStreaming}
-        errorBanner={state.errorBanner}
-        hotkeyConflicts={state.hotkeyConflicts}
-        activeModel={state.settings.activeModel}
-        activeModelSupportsVision={state.activeModelSupportsVision}
-        onSendMessage={(text) => void state.sendMessage(text)}
-        onCancelStream={state.cancelStream}
-        onAttachScreenshot={state.attachScreenshot}
-        onRemoveAttachment={state.removePendingAttachment}
-        onOpenSnipping={state.openSnipping}
-        onOpenSettings={state.openSettings}
-        onDismissError={state.dismissError}
-        onDismissHotkeyConflicts={state.dismissHotkeyConflicts}
-      />
+        <ChatPanel
+          messages={state.messages}
+          pendingAttachments={state.pendingAttachments}
+          streamingContent={state.streamingContent}
+          isStreaming={state.isStreaming}
+          errorBanner={state.errorBanner}
+          hotkeyConflicts={state.hotkeyConflicts}
+          activeModel={state.settings.activeModel}
+          activeModelSupportsVision={state.activeModelSupportsVision}
+          onSendMessage={(text) => void state.sendMessage(text)}
+          onCancelStream={state.cancelStream}
+          onAttachScreenshot={state.attachScreenshot}
+          onRemoveAttachment={state.removePendingAttachment}
+          onOpenSnipping={state.openSnipping}
+          onOpenSettings={state.openSettings}
+          onDismissError={state.dismissError}
+          onDismissHotkeyConflicts={state.dismissHotkeyConflicts}
+        />
+      </div>
 
       {state.isSnipping && (
         <SnippingOverlay
@@ -188,6 +207,6 @@ export function App({ store: injectedStore }: AppProps) {
           onClose={state.closeSettings}
         />
       )}
-    </div>
+    </>
   );
 }
