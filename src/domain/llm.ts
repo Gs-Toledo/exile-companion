@@ -78,3 +78,8 @@ export interface LlmProvider {
   ): Promise<LlmResponse>;
   listModels?(config: ProviderRuntimeConfig): Promise<string[]>;
 }
+
+/** Narrow lookup port for resolving an LLM provider by identifier. */
+export interface ProviderLookup {
+  get(id: ProviderId): LlmProvider;
+}
