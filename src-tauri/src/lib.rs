@@ -4,6 +4,7 @@ pub mod secrets;
 pub mod state;
 pub mod storage;
 pub mod types;
+pub mod window_manager;
 
 use std::sync::Arc;
 
@@ -39,6 +40,7 @@ pub fn run() {
                 clipboard_reader,
             );
             app.manage(app_state);
+            window_manager::init(app.handle())?;
 
             Ok(())
         })
@@ -58,6 +60,13 @@ pub fn run() {
             commands::capture::capture_region,
             commands::capture::list_monitors,
             commands::capture::read_clipboard_text,
+            commands::window::set_window_mode,
+            commands::window::get_window_mode,
+            commands::window::hide_to_tray,
+            commands::window::toggle_main_window,
+            commands::window::set_dock_side,
+            commands::window::update_hotkeys,
+            commands::window::get_hotkey_report,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
