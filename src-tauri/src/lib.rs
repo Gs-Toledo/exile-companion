@@ -1,3 +1,4 @@
+pub mod capture;
 pub mod commands;
 pub mod secrets;
 pub mod state;
@@ -8,6 +9,7 @@ use std::sync::Arc;
 
 use tauri::Manager;
 
+use crate::capture::native::{TauriClipboardReader, XcapScreenCapturer};
 use crate::secrets::keyring_store::KeyringSecretStore;
 use crate::state::AppState;
 use crate::storage::sqlite::SqliteUserStorage;
@@ -27,7 +29,15 @@ pub fn run() {
             let db_path = app_data_dir.join("user-data.sqlite");
             let storage = Arc::new(SqliteUserStorage::open(db_path)?);
             let secrets = Arc::new(KeyringSecretStore::new(APP_SERVICE_NAME));
-            let app_state = AppState::new(secrets, storage.clone(), storage);
+            let screen_capturer = Arc::new(XcapScreenCapturer);
+            let clipboard_reader = Arc::new(TauriClipboardReader::new(app.handle().clone()));
+            let app_state = AppState::new(
+                secrets,
+                storage.clone(),
+                storage,
+                screen_capturer,
+                clipboard_reader,
+            );
             app.manage(app_state);
 
             Ok(())
@@ -44,6 +54,10 @@ pub fn run() {
             commands::storage::get_messages,
             commands::storage::save_message,
             commands::storage::delete_conversation,
+            commands::capture::capture_primary_screen,
+            commands::capture::capture_region,
+            commands::capture::list_monitors,
+            commands::capture::read_clipboard_text,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

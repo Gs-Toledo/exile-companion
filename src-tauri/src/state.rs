@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::capture::{ClipboardReader, ScreenCapturer};
 use crate::secrets::SecretStore;
 use crate::storage::{ChatRepository, SettingsRepository};
 
@@ -7,6 +8,8 @@ pub struct AppState {
     pub secrets: Arc<dyn SecretStore>,
     pub chat_repo: Arc<dyn ChatRepository>,
     pub settings_repo: Arc<dyn SettingsRepository>,
+    pub screen_capturer: Arc<dyn ScreenCapturer>,
+    pub clipboard_reader: Arc<dyn ClipboardReader>,
 }
 
 impl AppState {
@@ -14,11 +17,15 @@ impl AppState {
         secrets: Arc<dyn SecretStore>,
         chat_repo: Arc<dyn ChatRepository>,
         settings_repo: Arc<dyn SettingsRepository>,
+        screen_capturer: Arc<dyn ScreenCapturer>,
+        clipboard_reader: Arc<dyn ClipboardReader>,
     ) -> Self {
         Self {
             secrets,
             chat_repo,
             settings_repo,
+            screen_capturer,
+            clipboard_reader,
         }
     }
 }
