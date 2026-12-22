@@ -1,0 +1,464 @@
+import { useEffect, useState } from 'react';
+import { AlertTriangle, KeyRound, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react';
+import type { LlmProvider, ProviderId, ProviderSecretId } from '../../domain/llm';
+import type { AppSettings, ConversationLanguage, DockSide } from '../../domain/settings';
+
+const PROVIDER_MODEL_PRESETS: Record<ProviderId, readonly string[]> = {
+  ollama: ['qwen2.5vl:7b', 'gemma3:4b', 'qwen2.5:7b', 'llama3.2:3b'],
+  'openai-compatible': ['qwen2.5vl-7b', 'llama-3.2-11b-vision'],
+  gemini: ['gemini-2.5-flash', 'gemini-2.5-pro'],
+  openai: ['gpt-4o-mini', 'gpt-4o'],
+  anthropic: ['claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest'],
+  openrouter: ['google/gemini-2.5-flash', 'anthropic/claude-3.5-sonnet', 'openai/gpt-4o-mini'],
+};
+
+export interface SettingsModalProps {
+  settings: AppSettings;
+  providers: LlmProvider[];
+  secretStatus: Record<ProviderSecretId, boolean>;
+  ollamaModels: string[];
+  isLoadingOllamaModels: boolean;
+  hotkeyConflicts: string[];
+  onUpdateSettings: (next: Partial<AppSettings>) => void;
+  onUpdateHotkeys: (toggleHotkey: string, screenshotHotkey: string) => void;
+  onSaveApiKey: (secretId: ProviderSecretId, value: string) => Promise<void>;
+  onDeleteApiKey: (secretId: ProviderSecretId) => Promise<void>;
+  onRefreshOllamaModels: () => void;
+  onClose: () => void;
+}
+
+export function SettingsModal({
+  settings,
+  providers,
+  secretStatus,
+  ollamaModels,
+  isLoadingOllamaModels,
+  hotkeyConflicts,
+  onUpdateSettings,
+  onUpdateHotkeys,
+  onSaveApiKey,
+  onDeleteApiKey,
+  onRefreshOllamaModels,
+  onClose,
+}: SettingsModalProps) {
+  const [modelDraft, setModelDraft] = useState(settings.activeModel);
+  const [baseUrlDraft, setBaseUrlDraft] = useState(settings.ollamaBaseUrl);
+  const [apiKeyDraft, setApiKeyDraft] = useState('');
+  const [toggleHotkeyDraft, setToggleHotkeyDraft] = useState(settings.toggleHotkey);
+  const [screenshotHotkeyDraft, setScreenshotHotkeyDraft] = useState(settings.screenshotHotkey);
+
+  const selectedProvider = providers.find((item) => item.id === settings.activeProvider);
+  const isLocalProvider =
+    settings.activeProvider === 'ollama' || settings.activeProvider === 'openai-compatible';
+  const presets = PROVIDER_MODEL_PRESETS[settings.activeProvider] ?? [];
+  const activeSecretId = selectedProvider?.secretId;
+  const hasSavedKey = activeSecretId ? secretStatus[activeSecretId] : false;
+
+  useEffect(() => {
+    setModelDraft(settings.activeModel);
+  }, [settings.activeModel]);
+
+  useEffect(() => {
+    setBaseUrlDraft(settings.ollamaBaseUrl);
+  }, [settings.ollamaBaseUrl]);
+
+  useEffect(() => {
+    setToggleHotkeyDraft(settings.toggleHotkey);
+    setScreenshotHotkeyDraft(settings.screenshotHotkey);
+  }, [settings.toggleHotkey, settings.screenshotHotkey]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [onClose]);
+
+  const handleProviderChange = (providerId: ProviderId) => {
+    const nextDefaultModel = PROVIDER_MODEL_PRESETS[providerId]?.[0] ?? settings.activeModel;
+    setApiKeyDraft('');
+    setModelDraft(nextDefaultModel);
+    onUpdateSettings({
+      activeProvider: providerId,
+      activeModel: nextDefaultModel,
+    });
+  };
+
+  const commitModel = (value = modelDraft) => {
+    const trimmed = value.trim();
+    if (trimmed && trimmed !== settings.activeModel) {
+      onUpdateSettings({ activeModel: trimmed });
+    }
+  };
+
+  const commitBaseUrl = () => {
+    const trimmed = baseUrlDraft.trim();
+    if (trimmed && trimmed !== settings.ollamaBaseUrl) {
+      onUpdateSettings({ ollamaBaseUrl: trimmed });
+    }
+  };
+
+  const handleSaveKey = async () => {
+    if (!activeSecretId || !apiKeyDraft.trim()) {
+      return;
+    }
+    const keyToSave = apiKeyDraft;
+    setApiKeyDraft('');
+    await onSaveApiKey(activeSecretId, keyToSave);
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Configurações"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-3 backdrop-blur-[2px]"
+    >
+      <div className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-lg border border-obsidian-700 bg-obsidian-900 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-obsidian-700 px-4 py-3">
+          <h2 className="text-sm font-semibold tracking-wide text-amber-gold">Configurações</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fechar configurações"
+            className="rounded p-1 text-ash hover:bg-obsidian-800 hover:text-parchment"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4 text-xs">
+          {/* Provedor de IA & Modelo */}
+          <section className="space-y-3">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-ash">
+              Provedor de IA &amp; Modelo
+            </h3>
+
+            <label className="flex flex-col gap-1 text-parchment/90">
+              <span>Provedor de IA</span>
+              <select
+                aria-label="Provedor de IA"
+                value={settings.activeProvider}
+                onChange={(event) => handleProviderChange(event.target.value as ProviderId)}
+                className="rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1.5 text-xs text-parchment focus:border-amber-gold-dim focus:outline-none"
+              >
+                {providers.map((provider) => (
+                  <option key={provider.id} value={provider.id}>
+                    {provider.displayName}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div className="space-y-1.5">
+              <div className="flex flex-col gap-1 text-parchment/90">
+                <label htmlFor="active-model-input">Modelo ativo</label>
+                <div className="flex gap-2">
+                  <input
+                    id="active-model-input"
+                    type="text"
+                    aria-label="Modelo ativo"
+                    value={modelDraft}
+                    onChange={(event) => setModelDraft(event.target.value)}
+                    onBlur={() => commitModel()}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        commitModel();
+                      }
+                    }}
+                    className="min-w-0 flex-1 rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1.5 font-mono text-xs text-parchment focus:border-amber-gold-dim focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => commitModel()}
+                    className="rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1 text-xs text-amber-gold hover:border-amber-gold-dim"
+                  >
+                    Aplicar
+                  </button>
+                </div>
+              </div>
+
+              {presets.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {presets.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        setModelDraft(preset);
+                        commitModel(preset);
+                      }}
+                      className={`rounded-full border px-2 py-0.5 font-mono text-[10px] transition-colors ${
+                        settings.activeModel === preset
+                          ? 'border-amber-gold bg-amber-gold/15 text-amber-gold'
+                          : 'border-obsidian-700 bg-obsidian-850 text-ash hover:border-amber-gold-dim hover:text-parchment'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {isLocalProvider && (
+              <>
+                <div
+                  data-testid="gpu-vram-notice"
+                  className="flex items-start gap-2 rounded-md border border-amber-gold/40 bg-amber-gold/10 px-3 py-2 text-[11px] leading-relaxed text-parchment/95"
+                >
+                  <AlertTriangle
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-gold"
+                    aria-hidden="true"
+                  />
+                  <p>
+                    Modelos locais compartilham <strong>GPU/VRAM</strong> com o{' '}
+                    <strong>Path of Exile 2</strong>. Prefira modelos quantizados leves (ex.: 3B–7B)
+                    ou mude para uma API em nuvem se notar queda de FPS.
+                  </p>
+                </div>
+
+                <div className="flex flex-col gap-1 text-parchment/90">
+                  <label htmlFor="local-base-url-input">URL base local</label>
+                  <div className="flex gap-2">
+                    <input
+                      id="local-base-url-input"
+                      type="url"
+                      aria-label="URL base"
+                      value={baseUrlDraft}
+                      onChange={(event) => setBaseUrlDraft(event.target.value)}
+                      onBlur={commitBaseUrl}
+                      className="min-w-0 flex-1 rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1.5 font-mono text-xs text-parchment focus:border-amber-gold-dim focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={commitBaseUrl}
+                      className="rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1 text-xs text-ash hover:border-amber-gold-dim hover:text-parchment"
+                    >
+                      Salvar URL
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {settings.activeProvider === 'ollama' && (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={onRefreshOllamaModels}
+                  disabled={isLoadingOllamaModels}
+                  className="inline-flex items-center gap-1.5 rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1.5 text-xs text-parchment hover:border-amber-gold-dim hover:text-amber-gold disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${isLoadingOllamaModels ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>Listar modelos do Ollama</span>
+                </button>
+
+                {ollamaModels.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {ollamaModels.map((model) => (
+                      <button
+                        key={model}
+                        type="button"
+                        onClick={() => {
+                          setModelDraft(model);
+                          commitModel(model);
+                        }}
+                        className="rounded border border-obsidian-700 bg-obsidian-850 px-2 py-0.5 font-mono text-[10px] text-parchment hover:border-amber-gold"
+                      >
+                        {model}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* API Key (Write-only) */}
+          {activeSecretId && (
+            <section className="space-y-2.5 border-t border-obsidian-700 pt-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ash">
+                  <KeyRound className="h-3.5 w-3.5 text-amber-gold" aria-hidden="true" />
+                  <span>Chave de API ({selectedProvider?.displayName})</span>
+                </h3>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] ${
+                    hasSavedKey
+                      ? 'border-emerald-500/40 bg-emerald-950/50 text-emerald-300'
+                      : 'border-obsidian-700 bg-obsidian-850 text-ash'
+                  }`}
+                >
+                  {hasSavedKey && <ShieldCheck className="h-3 w-3" aria-hidden="true" />}
+                  {hasSavedKey ? 'Salva no Windows Credential Manager' : 'Não configurada'}
+                </span>
+              </div>
+
+              <div className="flex flex-col gap-1 text-parchment/90">
+                <label htmlFor="api-key-input">Chave de API</label>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    id="api-key-input"
+                    type="password"
+                    aria-label="Chave de API"
+                    value={apiKeyDraft}
+                    onChange={(event) => setApiKeyDraft(event.target.value)}
+                    placeholder="Cole uma nova chave para substituir"
+                    autoComplete="off"
+                    className="min-w-0 flex-1 rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1.5 font-mono text-xs text-parchment placeholder:font-sans placeholder:text-ash/60 focus:border-amber-gold-dim focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveKey()}
+                    disabled={!apiKeyDraft.trim()}
+                    className="rounded bg-amber-gold px-3 py-1.5 text-xs font-semibold text-obsidian-950 hover:bg-amber-gold-hover disabled:opacity-40"
+                  >
+                    Salvar chave
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void onDeleteApiKey(activeSecretId)}
+                    disabled={!hasSavedKey}
+                    aria-label="Remover chave"
+                    className="inline-flex items-center gap-1 rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1.5 text-xs text-ash hover:border-red-500/60 hover:text-red-300 disabled:opacity-40"
+                  >
+                    <Trash2 className="h-3 w-3" aria-hidden="true" />
+                    <span>Remover</span>
+                  </button>
+                </div>
+              </div>
+
+              <p className="text-[10px] text-ash">
+                A chave é gravada exclusivamente no Windows Credential Manager e nunca é salva nas
+                configurações ou exibida novamente.
+              </p>
+            </section>
+          )}
+
+          {/* Janela & Atalhos */}
+          <section className="space-y-3 border-t border-obsidian-700 pt-4">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-ash">
+              Janela &amp; Atalhos
+            </h3>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="flex flex-col gap-1 text-parchment/90">
+                <span>Lado do overlay</span>
+                <select
+                  aria-label="Lado do overlay"
+                  value={settings.dockSide}
+                  onChange={(event) =>
+                    onUpdateSettings({ dockSide: event.target.value as DockSide })
+                  }
+                  className="rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1.5 text-xs text-parchment focus:border-amber-gold-dim focus:outline-none"
+                >
+                  <option value="left">Esquerda</option>
+                  <option value="right">Direita</option>
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1 text-parchment/90">
+                <span>Opacidade do overlay ({Math.round(settings.overlayOpacity * 100)}%)</span>
+                <input
+                  type="range"
+                  aria-label="Opacidade do overlay"
+                  min={0.4}
+                  max={1}
+                  step={0.05}
+                  value={settings.overlayOpacity}
+                  onChange={(event) =>
+                    onUpdateSettings({ overlayOpacity: Number(event.target.value) })
+                  }
+                  className="mt-1.5 accent-[#c9a25e]"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="flex flex-col gap-1 text-parchment/90">
+                <span>Atalho abrir/ocultar</span>
+                <input
+                  type="text"
+                  aria-label="Atalho abrir/ocultar"
+                  value={toggleHotkeyDraft}
+                  onChange={(event) => setToggleHotkeyDraft(event.target.value)}
+                  className="rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1.5 font-mono text-xs text-parchment focus:border-amber-gold-dim focus:outline-none"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-parchment/90">
+                <span>Atalho screenshot</span>
+                <input
+                  type="text"
+                  aria-label="Atalho screenshot"
+                  value={screenshotHotkeyDraft}
+                  onChange={(event) => setScreenshotHotkeyDraft(event.target.value)}
+                  className="rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1.5 font-mono text-xs text-parchment focus:border-amber-gold-dim focus:outline-none"
+                />
+              </label>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => onUpdateHotkeys(toggleHotkeyDraft, screenshotHotkeyDraft)}
+                className="rounded border border-amber-gold-dim bg-obsidian-850 px-3 py-1 text-xs font-medium text-amber-gold hover:border-amber-gold"
+              >
+                Salvar atalhos
+              </button>
+              {hotkeyConflicts.length > 0 && (
+                <span className="text-[11px] text-amber-gold">
+                  Conflitos: {hotkeyConflicts.join(', ')}
+                </span>
+              )}
+            </div>
+          </section>
+
+          {/* Idioma da conversa */}
+          <section className="space-y-2 border-t border-obsidian-700 pt-4">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-ash">
+              Idioma da conversa
+            </h3>
+            <label className="flex flex-col gap-1 text-parchment/90">
+              <span>Idioma da conversa</span>
+              <select
+                aria-label="Idioma da conversa"
+                value={settings.conversationLanguage}
+                onChange={(event) =>
+                  onUpdateSettings({
+                    conversationLanguage: event.target.value as ConversationLanguage,
+                  })
+                }
+                className="rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1.5 text-xs text-parchment focus:border-amber-gold-dim focus:outline-none"
+              >
+                <option value="pt-BR">Português (BR)</option>
+                <option value="en">English</option>
+              </select>
+            </label>
+            <p className="text-[10px] text-ash">
+              Nomes oficiais de itens, gemas, ascendências e modificadores do PoE 2 permanecem em
+              inglês para máxima precisão.
+            </p>
+          </section>
+        </div>
+
+        <div className="flex justify-end border-t border-obsidian-700 px-4 py-2.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded bg-obsidian-800 px-3 py-1.5 text-xs font-medium text-parchment hover:bg-obsidian-700"
+          >
+            Concluir
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
