@@ -1,16 +1,26 @@
-import type { ImageAttachment, StoredMessage } from '../domain/chat';
+import type { ImageAttachment, MessageCitation, StoredMessage } from '../domain/chat';
 import {
   LlmError,
   type LlmMessage,
   type LlmProvider,
+  type LlmResponse,
+  type ProviderCapabilities,
   type ProviderLookup,
   type ProviderRuntimeConfig,
+  type ToolDefinition,
 } from '../domain/llm';
-import type { SecretsPort, StoragePort } from '../domain/ports';
+import type { RagPort, SecretsPort, StoragePort, WebSearchPort } from '../domain/ports';
+import type { KnowledgeChunk } from '../domain/rag';
 import type { AppSettings } from '../domain/settings';
+import type { WebSearchResult } from '../domain/webSearch';
+import { ContextBudgetManager, deduplicateCitations } from './contextBudgetManager';
 import type { SystemPromptComposer } from './systemPromptComposer';
+import type { AgentToolContext, ToolRegistry } from './toolRegistry';
 
 const DEFAULT_MAX_HISTORY_MESSAGES = 20;
+const DEFAULT_PRE_RETRIEVAL_RAG_LIMIT = 6;
+const DEFAULT_PRE_RETRIEVAL_WEB_LIMIT = 5;
+export const MAX_TOOL_ROUNDS = 3;
 export const OMITTED_IMAGE_NOTE = '[image omitted — active model does not support vision]';
 
 export interface SendMessageParams {
@@ -19,6 +29,7 @@ export interface SendMessageParams {
   attachments?: ImageAttachment[];
   onDelta: (accumulatedText: string) => void;
   onUserMessageSaved?: (userMessage: StoredMessage) => void;
+  onToolStatus?: (status: string | null) => void;
   signal?: AbortSignal;
 }
 
@@ -33,6 +44,10 @@ export interface ChatOrchestratorDeps {
   secrets: SecretsPort;
   promptComposer: SystemPromptComposer;
   maxHistoryMessages?: number;
+  rag?: RagPort;
+  webSearch?: WebSearchPort;
+  toolRegistry?: ToolRegistry;
+  contextBudget?: ContextBudgetManager;
 }
 
 function toLlmMessage(message: StoredMessage, supportsVision: boolean): LlmMessage {
@@ -64,13 +79,23 @@ function isAbortError(err: unknown, signal?: AbortSignal): boolean {
   );
 }
 
-/** Coordinates pre-flight guards, prompt composition, streaming LLM calls, and persistence. */
+function assertNotAborted(provider: LlmProvider, signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new LlmError('ABORTED', provider.id, `${provider.displayName} request was aborted.`);
+  }
+}
+
+/** Coordinates pre-flight guards, dual-mode RAG/Web orchestration, streaming LLM calls, and persistence. */
 export class ChatOrchestrator {
   private readonly providers: ProviderLookup;
   private readonly storage: StoragePort;
   private readonly secrets: SecretsPort;
   private readonly promptComposer: SystemPromptComposer;
   private readonly maxHistoryMessages: number;
+  private readonly rag?: RagPort;
+  private readonly webSearch?: WebSearchPort;
+  private readonly toolRegistry?: ToolRegistry;
+  private readonly contextBudget: ContextBudgetManager;
 
   constructor(deps: ChatOrchestratorDeps) {
     this.providers = deps.providers;
@@ -78,6 +103,10 @@ export class ChatOrchestrator {
     this.secrets = deps.secrets;
     this.promptComposer = deps.promptComposer;
     this.maxHistoryMessages = deps.maxHistoryMessages ?? DEFAULT_MAX_HISTORY_MESSAGES;
+    this.rag = deps.rag;
+    this.webSearch = deps.webSearch;
+    this.toolRegistry = deps.toolRegistry;
+    this.contextBudget = deps.contextBudget ?? new ContextBudgetManager();
   }
 
   async sendMessage(params: SendMessageParams): Promise<SendMessageResult> {
@@ -90,7 +119,8 @@ export class ChatOrchestrator {
 
     const settings = await this.storage.getSettings();
     const provider = this.providers.get(settings.activeProvider);
-    const supportsVision = provider.getCapabilities(settings.activeModel).supportsVision;
+    const capabilities = provider.getCapabilities(settings.activeModel);
+    const supportsVision = capabilities.supportsVision;
 
     if (attachments.length > 0 && !supportsVision) {
       throw new LlmError(
@@ -109,20 +139,17 @@ export class ChatOrchestrator {
       supportsVision &&
       (attachments.length > 0 || recentHistory.some((msg) => msg.attachments.length > 0));
 
-    const systemPrompt = this.promptComposer.compose({
-      language: settings.conversationLanguage,
-      hasAttachedImage,
-    });
-
-    const llmMessages: LlmMessage[] = [
-      { role: 'system', content: systemPrompt },
-      ...recentHistory.map((msg) => toLlmMessage(msg, supportsVision)),
-      {
-        role: 'user',
-        content: trimmedText,
-        ...(attachments.length > 0 ? { attachments } : {}),
-      },
-    ];
+    const toolCtx: AgentToolContext = {
+      ragEnabled: settings.ragEnabled,
+      ragVectorEnabled: settings.ragVectorEnabled,
+      webSearchEnabled: settings.webSearchEnabled,
+    };
+    const activeTools = this.toolRegistry ? this.toolRegistry.getActiveDefinitions(toolCtx) : [];
+    const useAgenticMode =
+      settings.orchestrationMode === 'auto' &&
+      capabilities.supportsTools &&
+      Boolean(this.toolRegistry) &&
+      activeTools.length > 0;
 
     const userMessage = await this.storage.saveMessage({
       conversationId: params.conversationId,
@@ -132,23 +159,238 @@ export class ChatOrchestrator {
     });
     params.onUserMessageSaved?.(userMessage);
 
-    const assistantContent = await this.streamReply(
-      provider,
-      settings.activeModel,
-      llmMessages,
-      runtimeConfig,
-      params.onDelta,
-      params.signal,
-    );
+    const historyMessages = recentHistory.map((msg) => toLlmMessage(msg, supportsVision));
+    const currentUserMessage: LlmMessage = {
+      role: 'user',
+      content: trimmedText,
+      ...(attachments.length > 0 ? { attachments } : {}),
+    };
+
+    const collectedCitations: MessageCitation[] = [];
+    let assistantContent: string;
+
+    if (useAgenticMode && this.toolRegistry) {
+      assistantContent = await this.runAgenticTurn({
+        provider,
+        model: settings.activeModel,
+        language: settings.conversationLanguage,
+        hasAttachedImage,
+        historyMessages,
+        currentUserMessage,
+        runtimeConfig,
+        toolRegistry: this.toolRegistry,
+        toolCtx,
+        activeTools,
+        collectedCitations,
+        onDelta: params.onDelta,
+        onToolStatus: params.onToolStatus,
+        signal: params.signal,
+      });
+    } else {
+      assistantContent = await this.runDeterministicTurn({
+        provider,
+        model: settings.activeModel,
+        language: settings.conversationLanguage,
+        hasAttachedImage,
+        capabilities,
+        trimmedText,
+        historyMessages,
+        currentUserMessage,
+        runtimeConfig,
+        toolCtx,
+        collectedCitations,
+        onDelta: params.onDelta,
+        onToolStatus: params.onToolStatus,
+        signal: params.signal,
+      });
+    }
 
     const assistantMessage = await this.storage.saveMessage({
       conversationId: params.conversationId,
       role: 'assistant',
       content: assistantContent,
       attachments: [],
+      citations: deduplicateCitations(collectedCitations),
     });
 
     return { userMessage, assistantMessage };
+  }
+
+  private async runAgenticTurn(params: {
+    provider: LlmProvider;
+    model: string;
+    language: AppSettings['conversationLanguage'];
+    hasAttachedImage: boolean;
+    historyMessages: LlmMessage[];
+    currentUserMessage: LlmMessage;
+    runtimeConfig: ProviderRuntimeConfig;
+    toolRegistry: ToolRegistry;
+    toolCtx: AgentToolContext;
+    activeTools: ToolDefinition[];
+    collectedCitations: MessageCitation[];
+    onDelta: (accumulatedText: string) => void;
+    onToolStatus?: (status: string | null) => void;
+    signal?: AbortSignal;
+  }): Promise<string> {
+    const systemPrompt = this.promptComposer.compose({
+      language: params.language,
+      hasAttachedImage: params.hasAttachedImage,
+      toolsAvailable: true,
+    });
+    const llmMessages: LlmMessage[] = [
+      { role: 'system', content: systemPrompt },
+      ...params.historyMessages,
+      params.currentUserMessage,
+    ];
+
+    try {
+      for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+        const turn = await this.streamTurn(
+          params.provider,
+          params.model,
+          llmMessages,
+          params.runtimeConfig,
+          params.activeTools,
+          params.onDelta,
+          params.signal,
+        );
+
+        const toolCalls = turn.response.toolCalls;
+        if (!toolCalls || toolCalls.length === 0) {
+          return turn.text;
+        }
+
+        llmMessages.push({
+          role: 'assistant',
+          content: turn.response.content,
+          toolCalls,
+        });
+
+        for (const call of toolCalls) {
+          assertNotAborted(params.provider, params.signal);
+          params.onToolStatus?.(params.toolRegistry.getStatusLabel(call));
+          const result = await params.toolRegistry.execute(call, params.toolCtx);
+          params.collectedCitations.push(...result.citations);
+          llmMessages.push({
+            role: 'tool',
+            toolCallId: call.id,
+            toolName: call.name,
+            content: result.output,
+          });
+        }
+      }
+
+      const finalTurn = await this.streamTurn(
+        params.provider,
+        params.model,
+        llmMessages,
+        params.runtimeConfig,
+        undefined,
+        params.onDelta,
+        params.signal,
+      );
+      return finalTurn.text;
+    } finally {
+      params.onToolStatus?.(null);
+    }
+  }
+
+  private async runDeterministicTurn(params: {
+    provider: LlmProvider;
+    model: string;
+    language: AppSettings['conversationLanguage'];
+    hasAttachedImage: boolean;
+    capabilities: ProviderCapabilities;
+    trimmedText: string;
+    historyMessages: LlmMessage[];
+    currentUserMessage: LlmMessage;
+    runtimeConfig: ProviderRuntimeConfig;
+    toolCtx: AgentToolContext;
+    collectedCitations: MessageCitation[];
+    onDelta: (accumulatedText: string) => void;
+    onToolStatus?: (status: string | null) => void;
+    signal?: AbortSignal;
+  }): Promise<string> {
+    try {
+      let ragChunks: KnowledgeChunk[] = [];
+      let webResults: WebSearchResult[] = [];
+      const fallbackNotes: string[] = [];
+
+      if (params.toolCtx.ragEnabled && this.rag && params.trimmedText) {
+        assertNotAborted(params.provider, params.signal);
+        params.onToolStatus?.('Consultando base PoE 2...');
+        try {
+          const ragResult = await this.rag.search({
+            query: params.trimmedText,
+            category: null,
+            limit: DEFAULT_PRE_RETRIEVAL_RAG_LIMIT,
+            useVectors: params.toolCtx.ragVectorEnabled,
+          });
+          ragChunks = ragResult.chunks;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          fallbackNotes.push(
+            `Local PoE 2 knowledge base search was unavailable (${message}). Answer cautiously without fabricating unverified details.`,
+          );
+        }
+      }
+
+      if (params.toolCtx.webSearchEnabled && this.webSearch && params.trimmedText) {
+        assertNotAborted(params.provider, params.signal);
+        params.onToolStatus?.('Pesquisando na web...');
+        try {
+          const webResponse = await this.webSearch.search(
+            params.trimmedText,
+            DEFAULT_PRE_RETRIEVAL_WEB_LIMIT,
+          );
+          webResults = webResponse.results;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          fallbackNotes.push(
+            `Web search fallback: live web search failed (${message}). Answer with available PoE 2 knowledge and explicitly inform the user that live web search was unavailable.`,
+          );
+        }
+      }
+
+      assertNotAborted(params.provider, params.signal);
+
+      const budgeted = this.contextBudget.allocateContext({
+        contextWindow: params.capabilities.contextWindow,
+        ragChunks,
+        webResults,
+      });
+      params.collectedCitations.push(...budgeted.citations);
+
+      const systemPrompt = this.promptComposer.compose({
+        language: params.language,
+        hasAttachedImage: params.hasAttachedImage,
+        hasRetrievedContext: budgeted.formattedBlock.length > 0,
+      });
+
+      const contextBlock = [budgeted.formattedBlock, ...fallbackNotes]
+        .filter((part) => part.length > 0)
+        .join('\n\n');
+
+      const llmMessages: LlmMessage[] = [
+        { role: 'system', content: systemPrompt },
+        ...(contextBlock ? [{ role: 'system' as const, content: contextBlock }] : []),
+        ...params.historyMessages,
+        params.currentUserMessage,
+      ];
+
+      const turn = await this.streamTurn(
+        params.provider,
+        params.model,
+        llmMessages,
+        params.runtimeConfig,
+        undefined,
+        params.onDelta,
+        params.signal,
+      );
+      return turn.text;
+    } finally {
+      params.onToolStatus?.(null);
+    }
   }
 
   private async resolveRuntimeConfig(
@@ -178,22 +420,26 @@ export class ChatOrchestrator {
     };
   }
 
-  private async streamReply(
+  private async streamTurn(
     provider: LlmProvider,
     model: string,
     messages: LlmMessage[],
     config: ProviderRuntimeConfig,
+    tools: ToolDefinition[] | undefined,
     onDelta: (accumulatedText: string) => void,
     signal?: AbortSignal,
-  ): Promise<string> {
+  ): Promise<{ response: LlmResponse; text: string }> {
     let accumulated = '';
     try {
-      if (signal?.aborted) {
-        throw new LlmError('ABORTED', provider.id, `${provider.displayName} request was aborted.`);
-      }
+      assertNotAborted(provider, signal);
 
       const response = await provider.streamChat(
-        { model, messages, config },
+        {
+          model,
+          messages,
+          config,
+          ...(tools && tools.length > 0 ? { tools } : {}),
+        },
         (delta) => {
           accumulated += delta;
           onDelta(accumulated);
@@ -201,11 +447,12 @@ export class ChatOrchestrator {
         signal,
       );
 
-      if (signal?.aborted) {
-        throw new LlmError('ABORTED', provider.id, `${provider.displayName} request was aborted.`);
-      }
+      assertNotAborted(provider, signal);
 
-      return response.content || accumulated;
+      return {
+        response,
+        text: response.content || accumulated,
+      };
     } catch (err) {
       if (err instanceof LlmError) {
         throw err;

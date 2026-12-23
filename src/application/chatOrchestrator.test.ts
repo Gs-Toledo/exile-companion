@@ -15,10 +15,12 @@ import {
   type ProviderLookup,
   type ProviderSecretId,
 } from '../domain/llm';
-import type { SecretsPort, StoragePort } from '../domain/ports';
+import type { RagPort, SecretsPort, StoragePort, WebSearchPort } from '../domain/ports';
 import { DEFAULT_RAG_MANIFEST_URL, type AppSettings } from '../domain/settings';
-import { ChatOrchestrator, OMITTED_IMAGE_NOTE } from './chatOrchestrator';
+import { ChatOrchestrator, MAX_TOOL_ROUNDS, OMITTED_IMAGE_NOTE } from './chatOrchestrator';
+import { ContextBudgetManager } from './contextBudgetManager';
 import { SystemPromptComposer } from './systemPromptComposer';
+import { createDefaultToolRegistry } from './toolRegistry';
 
 function createDefaultSettings(overrides: Partial<AppSettings> = {}): AppSettings {
   return {
@@ -120,6 +122,8 @@ interface FakeProviderOptions {
   requiresApiKey?: boolean;
   secretId?: ProviderSecretId;
   supportsVision?: boolean;
+  supportsTools?: boolean;
+  contextWindow?: number;
   streamImpl?: (
     request: LlmRequest,
     onDelta: (delta: string) => void,
@@ -133,8 +137,9 @@ function createFakeProvider(options: FakeProviderOptions): {
 } {
   const capabilities: ProviderCapabilities = {
     supportsVision: options.supportsVision ?? true,
-    supportsTools: false,
+    supportsTools: options.supportsTools ?? false,
     supportsNativeWebSearch: false,
+    ...(options.contextWindow !== undefined ? { contextWindow: options.contextWindow } : {}),
   };
 
   const streamSpy = vi.fn<LlmProvider['streamChat']>(
@@ -630,5 +635,377 @@ describe('ChatOrchestrator', () => {
     const visionReq = visionFake.streamSpy.mock.calls[0][0];
     expect(visionReq.messages[0].content).toMatch(/attached screenshot/i);
     expect(visionReq.messages[1].attachments).toEqual([sampleAttachment]);
+  });
+
+  it('runs agentic tool loop, invokes RAG and Web tools, deduplicates citations, and persists them on assistantMessage', async () => {
+    const storage = new InMemoryStorage(
+      createDefaultSettings({
+        activeProvider: 'openai',
+        activeModel: 'gpt-4o',
+        orchestrationMode: 'auto',
+        ragEnabled: true,
+        ragVectorEnabled: true,
+        webSearchEnabled: true,
+      }),
+    );
+    const secrets = new InMemorySecrets();
+    await secrets.saveApiKey('openai', 'sk-test');
+
+    const rag: RagPort = {
+      search: vi.fn(async () => ({
+        chunks: [
+          {
+            id: 'c1',
+            title: 'Cast on Freeze',
+            content: 'Reserves 60 Spirit.',
+            category: 'skill_gem',
+            entityName: 'Cast on Freeze',
+            patch: '0.2.0',
+            sourceUrl: 'https://poe2wiki.net/wiki/Cast_on_Freeze',
+            score: 0.9,
+          },
+          {
+            id: 'c2',
+            title: 'Cast on Freeze',
+            content: 'Duplicate entry for same source.',
+            category: 'skill_gem',
+            entityName: 'Cast on Freeze',
+            patch: '0.2.0',
+            sourceUrl: 'https://poe2wiki.net/wiki/Cast_on_Freeze',
+            score: 0.8,
+          },
+        ],
+        mode: 'hybridRrf' as const,
+        packPatch: '0.2.0',
+        fallbackReason: null,
+      })),
+      lookupEntity: vi.fn(),
+      getPackStatus: vi.fn(),
+      checkUpdate: vi.fn(),
+      installUpdate: vi.fn(),
+    };
+
+    const webSearch: WebSearchPort = {
+      search: vi.fn(async () => ({
+        provider: 'official-poe2' as const,
+        results: [
+          {
+            title: 'PoE 2 Patch Notes',
+            url: 'https://www.pathofexile.com/patch',
+            snippet: 'Latest Spirit tuning.',
+            source: 'official-poe2',
+          },
+        ],
+      })),
+    };
+
+    const toolRegistry = createDefaultToolRegistry({ rag, webSearch });
+    const statuses: Array<string | null> = [];
+    const { provider, streamSpy } = createFakeProvider({
+      id: 'openai',
+      requiresApiKey: true,
+      secretId: 'openai',
+      supportsTools: true,
+      contextWindow: 128000,
+      streamImpl: async (request, onDelta) => {
+        if (streamSpy.mock.calls.length === 1) {
+          return {
+            content: '',
+            model: request.model,
+            toolCalls: [
+              { id: 'call-1', name: 'search_poe2_knowledge', arguments: { query: 'Cast on Freeze' } },
+              { id: 'call-2', name: 'search_web', arguments: { query: 'PoE 2 patch notes' } },
+            ],
+          };
+        }
+        onDelta('Cast on Freeze reserves 60 Spirit.');
+        return { content: 'Cast on Freeze reserves 60 Spirit.', model: request.model };
+      },
+    });
+
+    const orchestrator = new ChatOrchestrator({
+      providers: new FakeProviderLookup([provider]),
+      storage,
+      secrets,
+      promptComposer: new SystemPromptComposer(),
+      rag,
+      webSearch,
+      toolRegistry,
+      contextBudget: new ContextBudgetManager(),
+    });
+
+    const result = await orchestrator.sendMessage({
+      conversationId: 'conv-agentic',
+      text: 'How much Spirit does Cast on Freeze reserve in the latest patch?',
+      onDelta: vi.fn(),
+      onToolStatus: (status) => statuses.push(status),
+    });
+
+    expect(streamSpy).toHaveBeenCalledTimes(2);
+    expect(streamSpy.mock.calls[0][0].tools?.map((t) => t.name)).toEqual([
+      'search_poe2_knowledge',
+      'lookup_game_entity',
+      'search_web',
+    ]);
+    expect(streamSpy.mock.calls[1][0].messages.some((m) => m.role === 'tool' && m.toolCallId === 'call-1')).toBe(true);
+    expect(streamSpy.mock.calls[1][0].messages.some((m) => m.role === 'tool' && m.toolCallId === 'call-2')).toBe(true);
+    expect(statuses[statuses.length - 1]).toBeNull();
+    expect(statuses.filter((s) => s !== null).length).toBeGreaterThanOrEqual(2);
+
+    const expectedCitations = [
+      {
+        sourceType: 'rag',
+        title: 'Cast on Freeze',
+        url: 'https://poe2wiki.net/wiki/Cast_on_Freeze',
+        category: 'skill_gem',
+      },
+      {
+        sourceType: 'web',
+        title: 'PoE 2 Patch Notes',
+        url: 'https://www.pathofexile.com/patch',
+      },
+    ];
+    expect(result.assistantMessage.citations).toEqual(expectedCitations);
+    const persisted = await storage.getMessages('conv-agentic');
+    expect(persisted[1].citations).toEqual(expectedCitations);
+  });
+
+  it('caps infinite tool-calling loop at MAX_TOOL_ROUNDS (3) and forces a final text answer without tools', async () => {
+    const storage = new InMemoryStorage(
+      createDefaultSettings({
+        activeProvider: 'openai',
+        activeModel: 'gpt-4o',
+        orchestrationMode: 'auto',
+        ragEnabled: true,
+      }),
+    );
+    const secrets = new InMemorySecrets();
+    await secrets.saveApiKey('openai', 'sk-test');
+
+    const rag: RagPort = {
+      search: vi.fn(async () => ({
+        chunks: [],
+        mode: 'ftsOnly' as const,
+        packPatch: '0.2.0',
+        fallbackReason: null,
+      })),
+      lookupEntity: vi.fn(),
+      getPackStatus: vi.fn(),
+      checkUpdate: vi.fn(),
+      installUpdate: vi.fn(),
+    };
+
+    const toolRegistry = createDefaultToolRegistry({ rag });
+    const statuses: Array<string | null> = [];
+    const { provider, streamSpy } = createFakeProvider({
+      id: 'openai',
+      requiresApiKey: true,
+      secretId: 'openai',
+      supportsTools: true,
+      streamImpl: async (request, onDelta) => {
+        if (request.tools && request.tools.length > 0) {
+          const round = streamSpy.mock.calls.length;
+          return {
+            content: '',
+            model: request.model,
+            toolCalls: [
+              { id: `loop-${round}`, name: 'search_poe2_knowledge', arguments: { query: 'spirit' } },
+            ],
+          };
+        }
+        onDelta('Final answer after reaching tool cap.');
+        return { content: 'Final answer after reaching tool cap.', model: request.model };
+      },
+    });
+
+    const orchestrator = new ChatOrchestrator({
+      providers: new FakeProviderLookup([provider]),
+      storage,
+      secrets,
+      promptComposer: new SystemPromptComposer(),
+      rag,
+      toolRegistry,
+    });
+
+    const result = await orchestrator.sendMessage({
+      conversationId: 'conv-cap',
+      text: 'Explain Spirit',
+      onDelta: vi.fn(),
+      onToolStatus: (status) => statuses.push(status),
+    });
+
+    expect(MAX_TOOL_ROUNDS).toBe(3);
+    expect(streamSpy).toHaveBeenCalledTimes(MAX_TOOL_ROUNDS + 1);
+    expect(rag.search).toHaveBeenCalledTimes(MAX_TOOL_ROUNDS);
+    expect(streamSpy.mock.calls[MAX_TOOL_ROUNDS][0].tools).toBeUndefined();
+    expect(result.assistantMessage.content).toBe('Final answer after reaching tool cap.');
+    expect(statuses[statuses.length - 1]).toBeNull();
+  });
+
+  it('uses deterministic pre-retrieval mode when supportsTools is false or orchestrationMode is deterministicLight', async () => {
+    const rag: RagPort = {
+      search: vi.fn(async () => ({
+        chunks: [
+          {
+            id: 'det-1',
+            title: 'Spirit Mechanics',
+            content: 'Spirit is used for persistent buffs.',
+            category: 'mechanic',
+            entityName: null,
+            patch: '0.2.0',
+            sourceUrl: 'https://poe2wiki.net/wiki/Spirit',
+            score: 0.9,
+          },
+        ],
+        mode: 'ftsOnly' as const,
+        packPatch: '0.2.0',
+        fallbackReason: null,
+      })),
+      lookupEntity: vi.fn(),
+      getPackStatus: vi.fn(),
+      checkUpdate: vi.fn(),
+      installUpdate: vi.fn(),
+    };
+    const toolRegistry = createDefaultToolRegistry({ rag });
+
+    // Case 1: supportsTools === false even when orchestrationMode === 'auto'
+    const storageNoTools = new InMemoryStorage(
+      createDefaultSettings({
+        activeProvider: 'ollama',
+        activeModel: 'qwen2.5:7b',
+        orchestrationMode: 'auto',
+        ragEnabled: true,
+      }),
+    );
+    const noToolsFake = createFakeProvider({
+      id: 'ollama',
+      supportsTools: false,
+      contextWindow: 4096,
+    });
+    const orch1 = new ChatOrchestrator({
+      providers: new FakeProviderLookup([noToolsFake.provider]),
+      storage: storageNoTools,
+      secrets: new InMemorySecrets(),
+      promptComposer: new SystemPromptComposer(),
+      rag,
+      toolRegistry,
+      contextBudget: new ContextBudgetManager(),
+    });
+    const statuses1: Array<string | null> = [];
+    const res1 = await orch1.sendMessage({
+      conversationId: 'conv-det-1',
+      text: 'How does Spirit work?',
+      onDelta: vi.fn(),
+      onToolStatus: (s) => statuses1.push(s),
+    });
+
+    expect(noToolsFake.streamSpy).toHaveBeenCalledTimes(1);
+    expect(noToolsFake.streamSpy.mock.calls[0][0].tools).toBeUndefined();
+    expect(
+      noToolsFake.streamSpy.mock.calls[0][0].messages.some(
+        (m) => m.role === 'system' && m.content.includes('<retrieved_context>'),
+      ),
+    ).toBe(true);
+    expect(res1.assistantMessage.citations).toEqual([
+      {
+        sourceType: 'rag',
+        title: 'Spirit Mechanics',
+        url: 'https://poe2wiki.net/wiki/Spirit',
+        category: 'mechanic',
+      },
+    ]);
+    expect(statuses1).toContain('Consultando base PoE 2...');
+    expect(statuses1[statuses1.length - 1]).toBeNull();
+
+    // Case 2: orchestrationMode === 'deterministicLight' even when supportsTools === true
+    const storageLight = new InMemoryStorage(
+      createDefaultSettings({
+        activeProvider: 'openai',
+        activeModel: 'gpt-4o',
+        orchestrationMode: 'deterministicLight',
+        ragEnabled: true,
+      }),
+    );
+    const secrets = new InMemorySecrets();
+    await secrets.saveApiKey('openai', 'sk-test');
+    const toolsFake = createFakeProvider({
+      id: 'openai',
+      requiresApiKey: true,
+      secretId: 'openai',
+      supportsTools: true,
+    });
+    const orch2 = new ChatOrchestrator({
+      providers: new FakeProviderLookup([toolsFake.provider]),
+      storage: storageLight,
+      secrets,
+      promptComposer: new SystemPromptComposer(),
+      rag,
+      toolRegistry,
+      contextBudget: new ContextBudgetManager(),
+    });
+    await orch2.sendMessage({
+      conversationId: 'conv-det-2',
+      text: 'Explain Spirit reservation',
+      onDelta: vi.fn(),
+    });
+
+    expect(toolsFake.streamSpy).toHaveBeenCalledTimes(1);
+    expect(toolsFake.streamSpy.mock.calls[0][0].tools).toBeUndefined();
+    expect(
+      toolsFake.streamSpy.mock.calls[0][0].messages.some(
+        (m) => m.role === 'system' && m.content.includes('<retrieved_context>'),
+      ),
+    ).toBe(true);
+  });
+
+  it('continues chat gracefully when deterministic web search fails (e.g. missing BYOK key), surfacing fallback note', async () => {
+    const storage = new InMemoryStorage(
+      createDefaultSettings({
+        activeProvider: 'ollama',
+        activeModel: 'qwen2.5:7b',
+        orchestrationMode: 'deterministicLight',
+        ragEnabled: false,
+        webSearchEnabled: true,
+      }),
+    );
+    const webSearch: WebSearchPort = {
+      search: vi.fn(async () => {
+        throw new Error('Missing Tavily API key');
+      }),
+    };
+    const { provider, streamSpy } = createFakeProvider({
+      id: 'ollama',
+      supportsTools: false,
+    });
+    const statuses: Array<string | null> = [];
+
+    const orchestrator = new ChatOrchestrator({
+      providers: new FakeProviderLookup([provider]),
+      storage,
+      secrets: new InMemorySecrets(),
+      promptComposer: new SystemPromptComposer(),
+      webSearch,
+      contextBudget: new ContextBudgetManager(),
+    });
+
+    const result = await orchestrator.sendMessage({
+      conversationId: 'conv-web-fail',
+      text: 'What changed in PoE 2 today?',
+      onDelta: vi.fn(),
+      onToolStatus: (s) => statuses.push(s),
+    });
+
+    expect(result.assistantMessage.content).toBe('Hello Exile');
+    expect(result.assistantMessage.citations).toEqual([]);
+    expect(statuses).toContain('Pesquisando na web...');
+    expect(statuses[statuses.length - 1]).toBeNull();
+    expect(
+      streamSpy.mock.calls[0][0].messages.some(
+        (m) =>
+          m.role === 'system' &&
+          m.content.match(/web search/i) &&
+          m.content.match(/Missing Tavily API key/i),
+      ),
+    ).toBe(true);
   });
 });

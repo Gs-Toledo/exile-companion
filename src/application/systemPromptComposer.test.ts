@@ -64,4 +64,28 @@ describe('SystemPromptComposer', () => {
     expect(withImage).toMatch(/unreadable|illegible|do not guess|instead of guessing/i);
     expect(withoutImage).not.toMatch(/attached image|unreadable/i);
   });
+
+  it('adds grounding instructions when hasRetrievedContext or toolsAvailable is true and omits them by default', () => {
+    const baseline = composer.compose({
+      language: 'en',
+      hasAttachedImage: false,
+    });
+    const withContext = composer.compose({
+      language: 'en',
+      hasAttachedImage: false,
+      hasRetrievedContext: true,
+    });
+    const withTools = composer.compose({
+      language: 'en',
+      hasAttachedImage: false,
+      toolsAvailable: true,
+    });
+
+    expect(baseline).not.toMatch(/prioritize retrieved|cite retrieved/i);
+    expect(withContext).toMatch(/prioritize|retrieved/i);
+    expect(withContext).toMatch(/cite|source|title|URL/i);
+    expect(withContext).toMatch(/do not answer|do not cover|missing|not cover|explicitly note/i);
+    expect(withTools).toMatch(/prioritize|retrieved/i);
+    expect(withTools).toMatch(/cite|source|title|URL/i);
+  });
 });

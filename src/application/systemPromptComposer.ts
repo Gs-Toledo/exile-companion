@@ -3,6 +3,8 @@ import type { ConversationLanguage } from '../domain/settings';
 export interface SystemPromptOptions {
   language: ConversationLanguage;
   hasAttachedImage: boolean;
+  hasRetrievedContext?: boolean;
+  toolsAvailable?: boolean;
 }
 
 const CORE_RULES = [
@@ -20,13 +22,20 @@ const LANGUAGE_INSTRUCTIONS: Record<ConversationLanguage, string> = {
 const VISUAL_INSPECTION_INSTRUCTION =
   'Visual inspection: An attached screenshot or image is provided. Read the English UI, item tooltip, or passive tree text carefully, and explicitly point out anything that is blurry, cropped, or unreadable instead of guessing.';
 
-/** Composes the system prompt enforcing PoE 2 scope, hybrid language, and visual rules. */
+const GROUNDING_INSTRUCTION =
+  'Grounding and citations: Prioritize retrieved Path of Exile 2 knowledge base entries and web search results over parametric memory. Cite retrieved source titles and URLs when basing claims on them, and explicitly note when retrieved results do not cover or answer part of the question instead of guessing.';
+
+/** Composes the system prompt enforcing PoE 2 scope, hybrid language, visual, and grounding rules. */
 export class SystemPromptComposer {
   compose(options: SystemPromptOptions): string {
     const sections = [CORE_RULES, LANGUAGE_INSTRUCTIONS[options.language]];
 
     if (options.hasAttachedImage) {
       sections.push(VISUAL_INSPECTION_INSTRUCTION);
+    }
+
+    if (options.hasRetrievedContext || options.toolsAvailable) {
+      sections.push(GROUNDING_INSTRUCTION);
     }
 
     return sections.join('\n\n');
