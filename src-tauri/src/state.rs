@@ -7,6 +7,7 @@ use crate::rag::KnowledgeStore;
 use crate::secrets::SecretStore;
 use crate::storage::{ChatRepository, SettingsRepository};
 use crate::types::{WindowMode, WindowRect};
+use crate::web_search::WebSearchRouter;
 use crate::window_manager::bounds_tracker::{
     DetachedBoundsTracker, DETACHED_BOUNDS_PERSIST_INTERVAL,
 };
@@ -20,11 +21,13 @@ pub struct AppState {
     pub clipboard_reader: Arc<dyn ClipboardReader>,
     pub knowledge_store: Arc<dyn KnowledgeStore>,
     pub knowledge_updater: Arc<KnowledgePackUpdater>,
+    pub web_search_router: Arc<WebSearchRouter>,
     hotkey_report: Mutex<HotkeyRegistrationReport>,
     bounds_tracker: Mutex<DetachedBoundsTracker>,
 }
 
 impl AppState {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         secrets: Arc<dyn SecretStore>,
         chat_repo: Arc<dyn ChatRepository>,
@@ -33,6 +36,7 @@ impl AppState {
         clipboard_reader: Arc<dyn ClipboardReader>,
         knowledge_store: Arc<dyn KnowledgeStore>,
         knowledge_updater: Arc<KnowledgePackUpdater>,
+        web_search_router: Arc<WebSearchRouter>,
     ) -> Self {
         Self {
             secrets,
@@ -42,6 +46,7 @@ impl AppState {
             clipboard_reader,
             knowledge_store,
             knowledge_updater,
+            web_search_router,
             hotkey_report: Mutex::new(HotkeyRegistrationReport::default()),
             bounds_tracker: Mutex::new(DetachedBoundsTracker::new(
                 WindowMode::OverlayDrawer,

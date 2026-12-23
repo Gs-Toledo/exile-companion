@@ -5,6 +5,7 @@ pub mod secrets;
 pub mod state;
 pub mod storage;
 pub mod types;
+pub mod web_search;
 pub mod window_manager;
 
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use crate::rag::updater::{
 use crate::secrets::keyring_store::KeyringSecretStore;
 use crate::state::AppState;
 use crate::storage::sqlite::SqliteUserStorage;
+use crate::web_search::{ReqwestHttpClient, WebSearchRouter};
 
 pub const APP_SERVICE_NAME: &str = "exile-companion";
 pub const APP_DISPLAY_NAME: &str = "Exile Companion";
@@ -58,6 +60,11 @@ pub fn run() {
                 knowledge_store.clone(),
             ));
 
+            let web_search_http = Arc::new(ReqwestHttpClient::new()?);
+            let web_search_router = Arc::new(WebSearchRouter::with_default_providers(
+                web_search_http,
+            ));
+
             let app_state = AppState::new(
                 secrets,
                 storage.clone(),
@@ -66,6 +73,7 @@ pub fn run() {
                 clipboard_reader,
                 knowledge_store,
                 knowledge_updater,
+                web_search_router,
             );
             app.manage(app_state);
             window_manager::init(app.handle())?;
@@ -101,6 +109,7 @@ pub fn run() {
             commands::rag::rag_get_pack_status,
             commands::rag::rag_check_update,
             commands::rag::rag_install_update,
+            commands::web_search::web_search,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
