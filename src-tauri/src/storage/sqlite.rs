@@ -11,7 +11,10 @@ use super::{
     clamp_overlay_opacity, AppSettings, ChatRepository, ConversationSummary, MessageAttachment,
     MessageRole, NewMessage, SettingsRepository, StorageError, StoredMessage,
 };
-use crate::types::{ConversationLanguage, DockSide, ProviderId, WindowMode, WindowRect};
+use crate::types::{
+    ConversationLanguage, DockSide, MessageCitation, OrchestrationMode, ProviderId,
+    WebSearchProviderId, WindowMode, WindowRect,
+};
 
 pub struct SqliteUserStorage {
     conn: Mutex<Connection>,
@@ -95,7 +98,7 @@ impl ChatRepository for SqliteUserStorage {
     fn get_messages(&self, conversation_id: &str) -> Result<Vec<StoredMessage>, StorageError> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, conversation_id, role, content, attachments_json, created_at
+            "SELECT id, conversation_id, role, content, attachments_json, citations_json, created_at
              FROM messages
              WHERE conversation_id = ?1
              ORDER BY created_at ASC, rowid ASC",
@@ -106,14 +109,17 @@ impl ChatRepository for SqliteUserStorage {
         while let Some(row) = rows.next()? {
             let role_raw: String = row.get(2)?;
             let attachments_raw: String = row.get(4)?;
+            let citations_raw: String = row.get(5)?;
             let attachments: Vec<MessageAttachment> = serde_json::from_str(&attachments_raw)?;
+            let citations: Vec<MessageCitation> = serde_json::from_str(&citations_raw)?;
             messages.push(StoredMessage {
                 id: row.get(0)?,
                 conversation_id: row.get(1)?,
                 role: parse_enum::<MessageRole>(role_raw)?,
                 content: row.get(3)?,
                 attachments,
-                created_at: row.get(5)?,
+                citations,
+                created_at: row.get(6)?,
             });
         }
 
@@ -141,16 +147,19 @@ impl ChatRepository for SqliteUserStorage {
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
         let attachments_json = serde_json::to_string(&msg.attachments)?;
+        let citations_json = serde_json::to_string(&msg.citations)?;
 
         tx.execute(
-            "INSERT INTO messages (id, conversation_id, role, content, attachments_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO messages (
+                id, conversation_id, role, content, attachments_json, citations_json, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 id,
                 msg.conversation_id,
                 msg.role.as_str(),
                 msg.content,
                 attachments_json,
+                citations_json,
                 now
             ],
         )?;
@@ -166,6 +175,7 @@ impl ChatRepository for SqliteUserStorage {
             role: msg.role,
             content: msg.content,
             attachments: msg.attachments,
+            citations: msg.citations,
             created_at: now,
         })
     }
@@ -185,6 +195,8 @@ impl SettingsRepository for SqliteUserStorage {
                 "SELECT window_mode, dock_side, overlay_opacity, toggle_hotkey,
                         screenshot_hotkey, conversation_language, active_provider,
                         active_model, ollama_base_url, openai_compatible_base_url,
+                        rag_enabled, rag_vector_enabled, rag_manifest_url,
+                        web_search_enabled, web_search_provider, orchestration_mode,
                         detached_bounds_json
                  FROM app_settings
                  WHERE id = 1",
@@ -201,7 +213,13 @@ impl SettingsRepository for SqliteUserStorage {
                         row.get::<_, String>(7)?,
                         row.get::<_, String>(8)?,
                         row.get::<_, String>(9)?,
-                        row.get::<_, Option<String>>(10)?,
+                        row.get::<_, i64>(10)?,
+                        row.get::<_, i64>(11)?,
+                        row.get::<_, String>(12)?,
+                        row.get::<_, i64>(13)?,
+                        row.get::<_, String>(14)?,
+                        row.get::<_, String>(15)?,
+                        row.get::<_, Option<String>>(16)?,
                     ))
                 },
             )
@@ -218,6 +236,12 @@ impl SettingsRepository for SqliteUserStorage {
             active_model,
             ollama_base_url,
             openai_compatible_base_url,
+            rag_enabled,
+            rag_vector_enabled,
+            rag_manifest_url,
+            web_search_enabled,
+            web_search_provider,
+            orchestration_mode,
             detached_bounds_json,
         )) = row
         else {
@@ -240,6 +264,12 @@ impl SettingsRepository for SqliteUserStorage {
             active_model,
             ollama_base_url,
             openai_compatible_base_url,
+            rag_enabled: rag_enabled != 0,
+            rag_vector_enabled: rag_vector_enabled != 0,
+            rag_manifest_url,
+            web_search_enabled: web_search_enabled != 0,
+            web_search_provider: parse_enum::<WebSearchProviderId>(web_search_provider)?,
+            orchestration_mode: parse_enum::<OrchestrationMode>(orchestration_mode)?,
             detached_bounds,
         })
     }
@@ -257,8 +287,10 @@ impl SettingsRepository for SqliteUserStorage {
                 id, window_mode, dock_side, overlay_opacity, toggle_hotkey,
                 screenshot_hotkey, conversation_language, active_provider,
                 active_model, ollama_base_url, openai_compatible_base_url,
+                rag_enabled, rag_vector_enabled, rag_manifest_url,
+                web_search_enabled, web_search_provider, orchestration_mode,
                 detached_bounds_json
-             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
              ON CONFLICT(id) DO UPDATE SET
                 window_mode = excluded.window_mode,
                 dock_side = excluded.dock_side,
@@ -270,6 +302,12 @@ impl SettingsRepository for SqliteUserStorage {
                 active_model = excluded.active_model,
                 ollama_base_url = excluded.ollama_base_url,
                 openai_compatible_base_url = excluded.openai_compatible_base_url,
+                rag_enabled = excluded.rag_enabled,
+                rag_vector_enabled = excluded.rag_vector_enabled,
+                rag_manifest_url = excluded.rag_manifest_url,
+                web_search_enabled = excluded.web_search_enabled,
+                web_search_provider = excluded.web_search_provider,
+                orchestration_mode = excluded.orchestration_mode,
                 detached_bounds_json = excluded.detached_bounds_json",
             params![
                 settings.window_mode.as_str(),
@@ -282,6 +320,12 @@ impl SettingsRepository for SqliteUserStorage {
                 settings.active_model,
                 settings.ollama_base_url,
                 settings.openai_compatible_base_url,
+                i64::from(settings.rag_enabled),
+                i64::from(settings.rag_vector_enabled),
+                settings.rag_manifest_url,
+                i64::from(settings.web_search_enabled),
+                settings.web_search_provider.as_str(),
+                settings.orchestration_mode.as_str(),
                 detached_bounds_json
             ],
         )?;
@@ -294,8 +338,11 @@ impl SettingsRepository for SqliteUserStorage {
 mod tests {
     use super::*;
     use crate::storage::migrations::run_migrations;
-    use crate::storage::{MessageAttachment, MessageRole};
-    use crate::types::{ConversationLanguage, DockSide, ProviderId, WindowMode, WindowRect};
+    use crate::storage::{MessageAttachment, MessageRole, DEFAULT_RAG_MANIFEST_URL};
+    use crate::types::{
+        CitationSourceType, ConversationLanguage, DockSide, MessageCitation, OrchestrationMode,
+        ProviderId, WebSearchProviderId, WindowMode, WindowRect,
+    };
 
     #[test]
     fn test_sqlite_migrations_are_idempotent() {
@@ -332,6 +379,7 @@ mod tests {
                 role: MessageRole::User,
                 content: "Check this item".to_string(),
                 attachments: vec![attachment.clone()],
+                citations: vec![],
             })
             .expect("user message save should succeed");
 
@@ -341,6 +389,7 @@ mod tests {
                 role: MessageRole::Assistant,
                 content: "Looks solid for maps.".to_string(),
                 attachments: vec![],
+                citations: vec![],
             })
             .expect("assistant message save should succeed");
 
@@ -401,6 +450,15 @@ mod tests {
             defaults.openai_compatible_base_url,
             "http://127.0.0.1:1234/v1"
         );
+        assert!(defaults.rag_enabled);
+        assert!(!defaults.rag_vector_enabled);
+        assert_eq!(defaults.rag_manifest_url, DEFAULT_RAG_MANIFEST_URL);
+        assert!(!defaults.web_search_enabled);
+        assert_eq!(
+            defaults.web_search_provider,
+            WebSearchProviderId::OfficialPoe2
+        );
+        assert_eq!(defaults.orchestration_mode, OrchestrationMode::Auto);
         assert_eq!(defaults.detached_bounds, None);
 
         let json_value = serde_json::to_value(&defaults).expect("serialize settings");
@@ -458,6 +516,12 @@ mod tests {
             active_model: "local-vision".to_string(),
             ollama_base_url: "http://127.0.0.1:11434".to_string(),
             openai_compatible_base_url: "http://127.0.0.1:8080/v1".to_string(),
+            rag_enabled: false,
+            rag_vector_enabled: true,
+            rag_manifest_url: "https://example.com/manifest.json".to_string(),
+            web_search_enabled: true,
+            web_search_provider: WebSearchProviderId::Tavily,
+            orchestration_mode: OrchestrationMode::DeterministicLight,
             detached_bounds: Some(bounds),
         };
         storage
@@ -477,6 +541,15 @@ mod tests {
         assert_eq!(
             loaded.openai_compatible_base_url,
             "http://127.0.0.1:8080/v1"
+        );
+        assert!(!loaded.rag_enabled);
+        assert!(loaded.rag_vector_enabled);
+        assert_eq!(loaded.rag_manifest_url, "https://example.com/manifest.json");
+        assert!(loaded.web_search_enabled);
+        assert_eq!(loaded.web_search_provider, WebSearchProviderId::Tavily);
+        assert_eq!(
+            loaded.orchestration_mode,
+            OrchestrationMode::DeterministicLight
         );
         assert_eq!(loaded.detached_bounds, Some(bounds));
 
@@ -504,6 +577,21 @@ mod tests {
              CREATE TABLE schema_migrations (
                  version INTEGER PRIMARY KEY,
                  applied_at TEXT NOT NULL
+             );
+             CREATE TABLE conversations (
+                 id TEXT PRIMARY KEY,
+                 title TEXT NOT NULL,
+                 created_at TEXT NOT NULL,
+                 updated_at TEXT NOT NULL
+             );
+             CREATE TABLE messages (
+                 id TEXT PRIMARY KEY,
+                 conversation_id TEXT NOT NULL,
+                 role TEXT NOT NULL,
+                 content TEXT NOT NULL,
+                 attachments_json TEXT NOT NULL DEFAULT '[]',
+                 created_at TEXT NOT NULL,
+                 FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
              );
              CREATE TABLE app_settings (
                  id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -541,5 +629,139 @@ mod tests {
             loaded.openai_compatible_base_url,
             "http://127.0.0.1:1234/v1"
         );
+    }
+
+    #[test]
+    fn test_migration_v3_adds_rag_web_orchestration_and_citations() {
+        let conn = Connection::open_in_memory().expect("in-memory connection should open");
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE schema_migrations (
+                 version INTEGER PRIMARY KEY,
+                 applied_at TEXT NOT NULL
+             );
+             CREATE TABLE conversations (
+                 id TEXT PRIMARY KEY,
+                 title TEXT NOT NULL,
+                 created_at TEXT NOT NULL,
+                 updated_at TEXT NOT NULL
+             );
+             CREATE TABLE messages (
+                 id TEXT PRIMARY KEY,
+                 conversation_id TEXT NOT NULL,
+                 role TEXT NOT NULL,
+                 content TEXT NOT NULL,
+                 attachments_json TEXT NOT NULL DEFAULT '[]',
+                 created_at TEXT NOT NULL,
+                 FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+             );
+             CREATE TABLE app_settings (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 window_mode TEXT NOT NULL,
+                 dock_side TEXT NOT NULL,
+                 overlay_opacity REAL NOT NULL,
+                 toggle_hotkey TEXT NOT NULL,
+                 screenshot_hotkey TEXT NOT NULL,
+                 conversation_language TEXT NOT NULL,
+                 active_provider TEXT NOT NULL,
+                 active_model TEXT NOT NULL,
+                 ollama_base_url TEXT NOT NULL,
+                 detached_bounds_json TEXT,
+                 openai_compatible_base_url TEXT NOT NULL DEFAULT 'http://127.0.0.1:1234/v1'
+             );
+             INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00Z');
+             INSERT INTO schema_migrations (version, applied_at) VALUES (2, '2026-01-01T00:00:00Z');
+             INSERT INTO app_settings (
+                 id, window_mode, dock_side, overlay_opacity, toggle_hotkey,
+                 screenshot_hotkey, conversation_language, active_provider,
+                 active_model, ollama_base_url, detached_bounds_json, openai_compatible_base_url
+             ) VALUES (
+                 1, 'overlayDrawer', 'right', 0.9, 'Alt+Space', 'Alt+S',
+                 'pt-BR', 'ollama', 'qwen2.5vl:7b', 'http://127.0.0.1:11434', NULL,
+                 'http://127.0.0.1:1234/v1'
+             );
+             INSERT INTO conversations (id, title, created_at, updated_at)
+             VALUES ('conv-v2', 'Legacy v2 Chat', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+             INSERT INTO messages (id, conversation_id, role, content, attachments_json, created_at)
+             VALUES ('msg-v2', 'conv-v2', 'assistant', 'Legacy answer', '[]', '2026-01-01T00:01:00Z');",
+        )
+        .expect("seed v2 schema");
+
+        run_migrations(&conn).expect("migration v3 should succeed");
+
+        let storage = SqliteUserStorage {
+            conn: Mutex::new(conn),
+        };
+        let loaded = storage.get_settings().expect("load v3 migrated settings");
+        assert!(loaded.rag_enabled);
+        assert!(!loaded.rag_vector_enabled);
+        assert_eq!(loaded.rag_manifest_url, DEFAULT_RAG_MANIFEST_URL);
+        assert!(!loaded.web_search_enabled);
+        assert_eq!(
+            loaded.web_search_provider,
+            WebSearchProviderId::OfficialPoe2
+        );
+        assert_eq!(loaded.orchestration_mode, OrchestrationMode::Auto);
+
+        let updated = AppSettings {
+            rag_enabled: false,
+            rag_vector_enabled: true,
+            rag_manifest_url: "https://example.com/custom-manifest.json".to_string(),
+            web_search_enabled: true,
+            web_search_provider: WebSearchProviderId::Brave,
+            orchestration_mode: OrchestrationMode::DeterministicLight,
+            ..loaded
+        };
+        storage
+            .update_settings(&updated)
+            .expect("update migrated settings should succeed");
+        let persisted = storage
+            .get_settings()
+            .expect("re-read updated settings should succeed");
+        assert!(!persisted.rag_enabled);
+        assert!(persisted.rag_vector_enabled);
+        assert_eq!(
+            persisted.rag_manifest_url,
+            "https://example.com/custom-manifest.json"
+        );
+        assert!(persisted.web_search_enabled);
+        assert_eq!(persisted.web_search_provider, WebSearchProviderId::Brave);
+        assert_eq!(
+            persisted.orchestration_mode,
+            OrchestrationMode::DeterministicLight
+        );
+
+        let citations = vec![
+            MessageCitation {
+                source_type: CitationSourceType::Rag,
+                title: "Spirit Mechanics".to_string(),
+                url: None,
+                category: Some("mechanics".to_string()),
+            },
+            MessageCitation {
+                source_type: CitationSourceType::Web,
+                title: "PoE2 Wiki: Spirit".to_string(),
+                url: Some("https://www.poe2wiki.net/wiki/Spirit".to_string()),
+                category: None,
+            },
+        ];
+
+        let saved = storage
+            .save_message(NewMessage {
+                conversation_id: "conv-v2".to_string(),
+                role: MessageRole::Assistant,
+                content: "Spirit is reserved by persistent buffs.".to_string(),
+                attachments: vec![],
+                citations: citations.clone(),
+            })
+            .expect("save message with citations should succeed");
+        assert_eq!(saved.citations, citations);
+
+        let messages = storage
+            .get_messages("conv-v2")
+            .expect("get_messages should succeed");
+        assert_eq!(messages.len(), 2);
+        assert!(messages[0].citations.is_empty());
+        assert_eq!(messages[1].citations, citations);
     }
 }

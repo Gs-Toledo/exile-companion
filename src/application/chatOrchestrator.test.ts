@@ -16,7 +16,7 @@ import {
   type ProviderSecretId,
 } from '../domain/llm';
 import type { SecretsPort, StoragePort } from '../domain/ports';
-import type { AppSettings } from '../domain/settings';
+import { DEFAULT_RAG_MANIFEST_URL, type AppSettings } from '../domain/settings';
 import { ChatOrchestrator, OMITTED_IMAGE_NOTE } from './chatOrchestrator';
 import { SystemPromptComposer } from './systemPromptComposer';
 
@@ -32,6 +32,12 @@ function createDefaultSettings(overrides: Partial<AppSettings> = {}): AppSetting
     activeModel: 'qwen2.5vl:7b',
     ollamaBaseUrl: 'http://127.0.0.1:11434',
     openaiCompatibleBaseUrl: 'http://127.0.0.1:1234/v1',
+    ragEnabled: true,
+    ragVectorEnabled: false,
+    ragManifestUrl: DEFAULT_RAG_MANIFEST_URL,
+    webSearchEnabled: false,
+    webSearchProvider: 'official-poe2',
+    orchestrationMode: 'auto',
     detachedBounds: null,
     ...overrides,
   };
@@ -74,6 +80,7 @@ class InMemoryStorage implements StoragePort {
       role: message.role,
       content: message.content,
       attachments: [...message.attachments],
+      citations: [...(message.citations ?? [])],
       createdAt: new Date().toISOString(),
     };
     const existing = this.messagesByConversation.get(message.conversationId) ?? [];

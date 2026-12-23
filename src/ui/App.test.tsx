@@ -9,7 +9,12 @@ import type { ConversationSummary, StoredMessage } from '../domain/chat';
 import { TAURI_EVENTS } from '../domain/constants';
 import { LlmError, type ProviderSecretId } from '../domain/llm';
 import type { CapturePort, SecretsPort, StoragePort, WindowPort } from '../domain/ports';
-import type { AppSettings, HotkeyRegistrationReport, WindowMode } from '../domain/settings';
+import {
+  DEFAULT_RAG_MANIFEST_URL,
+  type AppSettings,
+  type HotkeyRegistrationReport,
+  type WindowMode,
+} from '../domain/settings';
 import { createDefaultProviderRegistry } from '../infrastructure/llm/providerRegistry';
 import {
   computeContainedImageBox,
@@ -30,6 +35,12 @@ function createDefaultSettings(overrides: Partial<AppSettings> = {}): AppSetting
     activeModel: 'qwen2.5:7b',
     ollamaBaseUrl: 'http://127.0.0.1:11434',
     openaiCompatibleBaseUrl: 'http://127.0.0.1:1234/v1',
+    ragEnabled: true,
+    ragVectorEnabled: false,
+    ragManifestUrl: DEFAULT_RAG_MANIFEST_URL,
+    webSearchEnabled: false,
+    webSearchProvider: 'official-poe2',
+    orchestrationMode: 'auto',
     detachedBounds: null,
     ...overrides,
   };
@@ -92,6 +103,7 @@ function createTestHarness(options: TestHarnessOptions = {}) {
       const stored: StoredMessage = {
         id: `msg-${list.length + 1}`,
         ...msg,
+        citations: msg.citations ?? [],
         createdAt: '2026-12-22T00:02:00.000Z',
       };
       list.push(stored);
@@ -446,6 +458,7 @@ describe('Exile Companion UI', () => {
       role: 'user',
       content: 'Second',
       attachments: [],
+      citations: [],
       createdAt: '2026-12-22T00:03:00.000Z',
     };
     const assistant2: StoredMessage = {
@@ -454,6 +467,7 @@ describe('Exile Companion UI', () => {
       role: 'assistant',
       content: 'New final',
       attachments: [],
+      citations: [],
       createdAt: '2026-12-22T00:03:01.000Z',
     };
     calls[1].resolve({ userMessage: user2, assistantMessage: assistant2 });
@@ -471,6 +485,7 @@ describe('Exile Companion UI', () => {
       role: 'assistant',
       content: 'Existing conv-2 message',
       attachments: [],
+      citations: [],
       createdAt: '2026-12-22T00:00:30.000Z',
     };
     const { store, orchestrator, seedMessages } = createTestHarness({

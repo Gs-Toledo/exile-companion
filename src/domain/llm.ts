@@ -13,7 +13,9 @@ export type ProviderSecretId =
   | 'gemini'
   | 'anthropic'
   | 'openrouter'
-  | 'openai-compatible';
+  | 'openai-compatible'
+  | 'tavily'
+  | 'brave';
 
 export interface ProviderCapabilities {
   supportsVision: boolean;

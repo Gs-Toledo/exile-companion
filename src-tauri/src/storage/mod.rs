@@ -7,11 +7,16 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::types::{ConversationLanguage, DockSide, ProviderId, WindowMode, WindowRect};
+use crate::types::{
+    ConversationLanguage, DockSide, MessageCitation, OrchestrationMode, ProviderId,
+    WebSearchProviderId, WindowMode, WindowRect,
+};
 
 pub const MIN_OVERLAY_OPACITY: f64 = 0.4;
 pub const MAX_OVERLAY_OPACITY: f64 = 1.0;
 pub const DEFAULT_OVERLAY_OPACITY: f64 = 0.95;
+pub const DEFAULT_RAG_MANIFEST_URL: &str =
+    "https://github.com/Gs-Toledo/exile-companion/releases/latest/download/manifest.json";
 
 pub fn clamp_overlay_opacity(opacity: f64) -> f64 {
     if opacity.is_finite() {
@@ -103,6 +108,7 @@ pub struct StoredMessage {
     pub role: MessageRole,
     pub content: String,
     pub attachments: Vec<MessageAttachment>,
+    pub citations: Vec<MessageCitation>,
     pub created_at: String,
 }
 
@@ -113,6 +119,8 @@ pub struct NewMessage {
     pub role: MessageRole,
     pub content: String,
     pub attachments: Vec<MessageAttachment>,
+    #[serde(default)]
+    pub citations: Vec<MessageCitation>,
 }
 
 /// Non-sensitive application settings persisted in `user-data.sqlite`.
@@ -130,6 +138,12 @@ pub struct AppSettings {
     pub active_model: String,
     pub ollama_base_url: String,
     pub openai_compatible_base_url: String,
+    pub rag_enabled: bool,
+    pub rag_vector_enabled: bool,
+    pub rag_manifest_url: String,
+    pub web_search_enabled: bool,
+    pub web_search_provider: WebSearchProviderId,
+    pub orchestration_mode: OrchestrationMode,
     pub detached_bounds: Option<WindowRect>,
 }
 
@@ -146,6 +160,12 @@ impl Default for AppSettings {
             active_model: "qwen2.5vl:7b".to_string(),
             ollama_base_url: "http://127.0.0.1:11434".to_string(),
             openai_compatible_base_url: "http://127.0.0.1:1234/v1".to_string(),
+            rag_enabled: true,
+            rag_vector_enabled: false,
+            rag_manifest_url: DEFAULT_RAG_MANIFEST_URL.to_string(),
+            web_search_enabled: false,
+            web_search_provider: WebSearchProviderId::OfficialPoe2,
+            orchestration_mode: OrchestrationMode::Auto,
             detached_bounds: None,
         }
     }

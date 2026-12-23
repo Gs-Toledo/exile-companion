@@ -17,6 +17,8 @@ pub enum ProviderSecretId {
     OpenRouter,
     #[serde(rename = "openai-compatible")]
     CustomLocal,
+    Tavily,
+    Brave,
 }
 
 impl ProviderSecretId {
@@ -27,6 +29,8 @@ impl ProviderSecretId {
             Self::Anthropic => "anthropic",
             Self::OpenRouter => "openrouter",
             Self::CustomLocal => "openai-compatible",
+            Self::Tavily => "tavily",
+            Self::Brave => "brave",
         }
     }
 }
@@ -139,6 +143,8 @@ mod tests {
             (ProviderSecretId::Anthropic, "anthropic"),
             (ProviderSecretId::OpenRouter, "openrouter"),
             (ProviderSecretId::CustomLocal, "openai-compatible"),
+            (ProviderSecretId::Tavily, "tavily"),
+            (ProviderSecretId::Brave, "brave"),
         ];
 
         for (id, expected) in cases {

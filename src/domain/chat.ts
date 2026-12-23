@@ -14,12 +14,22 @@ export interface ConversationSummary {
   updatedAt: string;
 }
 
+export type CitationSourceType = 'rag' | 'web';
+
+export interface MessageCitation {
+  sourceType: CitationSourceType;
+  title: string;
+  url: string | null;
+  category?: string | null;
+}
+
 export interface StoredMessage {
   id: string;
   conversationId: string;
   role: MessageRole;
   content: string;
   attachments: ImageAttachment[];
+  citations: MessageCitation[];
   createdAt: string;
 }
 
@@ -28,4 +38,5 @@ export interface NewMessage {
   role: MessageRole;
   content: string;
   attachments: ImageAttachment[];
+  citations?: MessageCitation[];
 }

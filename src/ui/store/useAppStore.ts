@@ -19,7 +19,11 @@ import type {
   StoragePort,
   WindowPort,
 } from '../../domain/ports';
-import type { AppSettings, WindowMode } from '../../domain/settings';
+import {
+  DEFAULT_RAG_MANIFEST_URL,
+  type AppSettings,
+  type WindowMode,
+} from '../../domain/settings';
 import type { LlmProviderRegistry } from '../../infrastructure/llm/providerRegistry';
 
 export const ALL_SECRET_IDS: readonly ProviderSecretId[] = [
@@ -28,6 +32,8 @@ export const ALL_SECRET_IDS: readonly ProviderSecretId[] = [
   'anthropic',
   'openrouter',
   'openai-compatible',
+  'tavily',
+  'brave',
 ] as const;
 
 export const INITIAL_SETTINGS: AppSettings = {
@@ -41,6 +47,12 @@ export const INITIAL_SETTINGS: AppSettings = {
   activeModel: 'qwen2.5vl:7b',
   ollamaBaseUrl: 'http://127.0.0.1:11434',
   openaiCompatibleBaseUrl: 'http://127.0.0.1:1234/v1',
+  ragEnabled: true,
+  ragVectorEnabled: false,
+  ragManifestUrl: DEFAULT_RAG_MANIFEST_URL,
+  webSearchEnabled: false,
+  webSearchProvider: 'official-poe2',
+  orchestrationMode: 'auto',
   detachedBounds: null,
 };
 
@@ -51,6 +63,8 @@ function createEmptySecretStatus(): Record<ProviderSecretId, boolean> {
     anthropic: false,
     openrouter: false,
     'openai-compatible': false,
+    tavily: false,
+    brave: false,
   };
 }
 
@@ -67,6 +81,12 @@ function sanitizeSettings(settings: AppSettings): AppSettings {
     activeModel: settings.activeModel,
     ollamaBaseUrl: settings.ollamaBaseUrl,
     openaiCompatibleBaseUrl: settings.openaiCompatibleBaseUrl,
+    ragEnabled: Boolean(settings.ragEnabled),
+    ragVectorEnabled: Boolean(settings.ragVectorEnabled),
+    ragManifestUrl: settings.ragManifestUrl || DEFAULT_RAG_MANIFEST_URL,
+    webSearchEnabled: Boolean(settings.webSearchEnabled),
+    webSearchProvider: settings.webSearchProvider ?? 'official-poe2',
+    orchestrationMode: settings.orchestrationMode ?? 'auto',
     detachedBounds: settings.detachedBounds ? { ...settings.detachedBounds } : null,
   };
 }

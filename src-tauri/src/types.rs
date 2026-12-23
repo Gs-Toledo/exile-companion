@@ -167,3 +167,94 @@ impl FromStr for ConversationLanguage {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum WebSearchProviderId {
+    #[default]
+    #[serde(rename = "official-poe2")]
+    OfficialPoe2,
+    Tavily,
+    Brave,
+}
+
+impl WebSearchProviderId {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::OfficialPoe2 => "official-poe2",
+            Self::Tavily => "tavily",
+            Self::Brave => "brave",
+        }
+    }
+}
+
+impl fmt::Display for WebSearchProviderId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for WebSearchProviderId {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "official-poe2" => Ok(Self::OfficialPoe2),
+            "tavily" => Ok(Self::Tavily),
+            "brave" => Ok(Self::Brave),
+            other => Err(format!("unknown web search provider id: {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum OrchestrationMode {
+    #[default]
+    Auto,
+    DeterministicLight,
+}
+
+impl OrchestrationMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::DeterministicLight => "deterministicLight",
+        }
+    }
+}
+
+impl fmt::Display for OrchestrationMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for OrchestrationMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "auto" => Ok(Self::Auto),
+            "deterministicLight" => Ok(Self::DeterministicLight),
+            other => Err(format!("unknown orchestration mode: {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CitationSourceType {
+    Rag,
+    Web,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageCitation {
+    pub source_type: CitationSourceType,
+    pub title: String,
+    pub url: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+}

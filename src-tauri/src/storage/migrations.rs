@@ -44,9 +44,20 @@ ALTER TABLE app_settings
     ADD COLUMN openai_compatible_base_url TEXT NOT NULL DEFAULT 'http://127.0.0.1:1234/v1';
 "#;
 
+const MIGRATION_003_PHASE2_RAG_WEB_CITATIONS: &str = r#"
+ALTER TABLE app_settings ADD COLUMN rag_enabled INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE app_settings ADD COLUMN rag_vector_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE app_settings ADD COLUMN rag_manifest_url TEXT NOT NULL DEFAULT 'https://github.com/Gs-Toledo/exile-companion/releases/latest/download/manifest.json';
+ALTER TABLE app_settings ADD COLUMN web_search_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE app_settings ADD COLUMN web_search_provider TEXT NOT NULL DEFAULT 'official-poe2';
+ALTER TABLE app_settings ADD COLUMN orchestration_mode TEXT NOT NULL DEFAULT 'auto';
+ALTER TABLE messages ADD COLUMN citations_json TEXT NOT NULL DEFAULT '[]';
+"#;
+
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, MIGRATION_001_INITIAL_SCHEMA),
     (2, MIGRATION_002_OPENAI_COMPATIBLE_BASE_URL),
+    (3, MIGRATION_003_PHASE2_RAG_WEB_CITATIONS),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
