@@ -12,6 +12,11 @@ use std::sync::Arc;
 use tauri::Manager;
 
 use crate::capture::native::{TauriClipboardReader, XcapScreenCapturer};
+use crate::rag::embedder::LazyFastEmbedQueryEmbedder;
+use crate::rag::sqlite_store::SqliteKnowledgeStore;
+use crate::rag::updater::{
+    bootstrap_seed_pack_if_missing, KnowledgePackUpdater, ReqwestPackFetcher,
+};
 use crate::secrets::keyring_store::KeyringSecretStore;
 use crate::state::AppState;
 use crate::storage::sqlite::SqliteUserStorage;
@@ -33,12 +38,34 @@ pub fn run() {
             let secrets = Arc::new(KeyringSecretStore::new(APP_SERVICE_NAME));
             let screen_capturer = Arc::new(XcapScreenCapturer);
             let clipboard_reader = Arc::new(TauriClipboardReader::new(app.handle().clone()));
+
+            let knowledge_db_path = app_data_dir.join("knowledge.sqlite");
+            if let Ok(seed_path) = app.path().resolve(
+                "resources/knowledge-seed.sqlite",
+                tauri::path::BaseDirectory::Resource,
+            ) {
+                bootstrap_seed_pack_if_missing(&seed_path, &knowledge_db_path)?;
+            }
+            let embedder = Arc::new(LazyFastEmbedQueryEmbedder::new(app_data_dir.join("models")));
+            let knowledge_store = Arc::new(SqliteKnowledgeStore::new(
+                knowledge_db_path.clone(),
+                embedder,
+            )?);
+            let pack_fetcher = Arc::new(ReqwestPackFetcher::new()?);
+            let knowledge_updater = Arc::new(KnowledgePackUpdater::new(
+                knowledge_db_path,
+                pack_fetcher,
+                knowledge_store.clone(),
+            ));
+
             let app_state = AppState::new(
                 secrets,
                 storage.clone(),
                 storage,
                 screen_capturer,
                 clipboard_reader,
+                knowledge_store,
+                knowledge_updater,
             );
             app.manage(app_state);
             window_manager::init(app.handle())?;
@@ -69,6 +96,11 @@ pub fn run() {
             commands::window::set_dock_side,
             commands::window::update_hotkeys,
             commands::window::get_hotkey_report,
+            commands::rag::rag_search,
+            commands::rag::rag_lookup_entity,
+            commands::rag::rag_get_pack_status,
+            commands::rag::rag_check_update,
+            commands::rag::rag_install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

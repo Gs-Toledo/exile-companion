@@ -2,6 +2,7 @@ pub mod embedder;
 pub mod hybrid;
 pub mod query_sanitizer;
 pub mod sqlite_store;
+pub mod updater;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

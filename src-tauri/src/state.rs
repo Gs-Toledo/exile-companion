@@ -2,6 +2,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::capture::{ClipboardReader, ScreenCapturer};
+use crate::rag::updater::KnowledgePackUpdater;
+use crate::rag::KnowledgeStore;
 use crate::secrets::SecretStore;
 use crate::storage::{ChatRepository, SettingsRepository};
 use crate::types::{WindowMode, WindowRect};
@@ -16,6 +18,8 @@ pub struct AppState {
     pub settings_repo: Arc<dyn SettingsRepository>,
     pub screen_capturer: Arc<dyn ScreenCapturer>,
     pub clipboard_reader: Arc<dyn ClipboardReader>,
+    pub knowledge_store: Arc<dyn KnowledgeStore>,
+    pub knowledge_updater: Arc<KnowledgePackUpdater>,
     hotkey_report: Mutex<HotkeyRegistrationReport>,
     bounds_tracker: Mutex<DetachedBoundsTracker>,
 }
@@ -27,6 +31,8 @@ impl AppState {
         settings_repo: Arc<dyn SettingsRepository>,
         screen_capturer: Arc<dyn ScreenCapturer>,
         clipboard_reader: Arc<dyn ClipboardReader>,
+        knowledge_store: Arc<dyn KnowledgeStore>,
+        knowledge_updater: Arc<KnowledgePackUpdater>,
     ) -> Self {
         Self {
             secrets,
@@ -34,6 +40,8 @@ impl AppState {
             settings_repo,
             screen_capturer,
             clipboard_reader,
+            knowledge_store,
+            knowledge_updater,
             hotkey_report: Mutex::new(HotkeyRegistrationReport::default()),
             bounds_tracker: Mutex::new(DetachedBoundsTracker::new(
                 WindowMode::OverlayDrawer,
