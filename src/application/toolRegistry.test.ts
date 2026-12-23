@@ -220,4 +220,34 @@ describe('ToolRegistry', () => {
       ),
     ).toEqual({ output: '10 Exalted Orbs', citations: [] });
   });
+
+  it('clamps oversized limit and maxResults arguments to 10 across RAG and web tools', async () => {
+    const rag = createFakeRagPort();
+    const webSearch = createFakeWebSearchPort();
+    const registry = createDefaultToolRegistry({ rag, webSearch });
+    const ctx = { ragEnabled: true, ragVectorEnabled: false, webSearchEnabled: true };
+
+    await registry.execute(
+      { id: 'tc-l1', name: 'search_poe2_knowledge', arguments: { query: 'spirit', limit: 500 } },
+      ctx,
+    );
+    expect(rag.search).toHaveBeenCalledWith({
+      query: 'spirit',
+      category: null,
+      limit: 10,
+      useVectors: false,
+    });
+
+    await registry.execute(
+      { id: 'tc-l2', name: 'lookup_game_entity', arguments: { name: 'Spark', limit: 999 } },
+      ctx,
+    );
+    expect(rag.lookupEntity).toHaveBeenCalledWith('Spark', 10);
+
+    await registry.execute(
+      { id: 'tc-l3', name: 'search_web', arguments: { query: 'poe2 patch', maxResults: 250 } },
+      ctx,
+    );
+    expect(webSearch.search).toHaveBeenCalledWith('poe2 patch', 10);
+  });
 });

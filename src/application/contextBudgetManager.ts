@@ -27,6 +27,13 @@ interface BudgetCandidate {
   citation: MessageCitation;
 }
 
+/** Returns the character budget corresponding to the active model's context window. */
+export function getContextCharBudget(contextWindow?: number): number {
+  return contextWindow !== undefined && contextWindow <= COMPACT_CONTEXT_WINDOW_THRESHOLD
+    ? COMPACT_CONTEXT_CHAR_BUDGET
+    : STANDARD_CONTEXT_CHAR_BUDGET;
+}
+
 /** Deduplicates citations by sourceType, url, and title while preserving first-seen order. */
 export function deduplicateCitations(citations: MessageCitation[]): MessageCitation[] {
   const seen = new Set<string>();
@@ -99,10 +106,7 @@ export class ContextBudgetManager {
       };
     }
 
-    const budget =
-      input.contextWindow !== undefined && input.contextWindow <= COMPACT_CONTEXT_WINDOW_THRESHOLD
-        ? COMPACT_CONTEXT_CHAR_BUDGET
-        : STANDARD_CONTEXT_CHAR_BUDGET;
+    const budget = getContextCharBudget(input.contextWindow);
 
     const sortedChunks = [...input.ragChunks].sort((a, b) => b.score - a.score);
     const candidates: BudgetCandidate[] = [

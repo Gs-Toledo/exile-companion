@@ -32,12 +32,18 @@ function readString(args: Record<string, unknown>, key: string): string | undefi
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-function readPositiveInt(args: Record<string, unknown>, key: string): number | undefined {
+const MAX_TOOL_RESULTS = 10;
+
+function readPositiveInt(
+  args: Record<string, unknown>,
+  key: string,
+  max: number = MAX_TOOL_RESULTS,
+): number | undefined {
   const value = args[key];
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 1) {
     return undefined;
   }
-  return Math.floor(value);
+  return Math.min(Math.floor(value), max);
 }
 
 function formatError(message: string): ToolExecutionResult {
@@ -247,7 +253,7 @@ function createSearchKnowledgeTool(rag: RagPort): AgentTool {
         return formatError('Argument "query" must be a non-empty string.');
       }
       const category = readString(args, 'category') ?? null;
-      const limit = readPositiveInt(args, 'limit') ?? 6;
+      const limit = readPositiveInt(args, 'limit', MAX_TOOL_RESULTS) ?? 6;
       const result = await rag.search({
         query,
         category,
@@ -284,7 +290,7 @@ function createLookupEntityTool(rag: RagPort): AgentTool {
       if (!name) {
         return formatError('Argument "name" must be a non-empty string.');
       }
-      const limit = readPositiveInt(args, 'limit');
+      const limit = readPositiveInt(args, 'limit', MAX_TOOL_RESULTS);
       const result = await rag.lookupEntity(name, limit);
       return formatEntityLookupResult(name, result);
     },
@@ -316,7 +322,7 @@ function createSearchWebTool(webSearch: WebSearchPort): AgentTool {
       if (!query) {
         return formatError('Argument "query" must be a non-empty string.');
       }
-      const maxResults = readPositiveInt(args, 'maxResults');
+      const maxResults = readPositiveInt(args, 'maxResults', MAX_TOOL_RESULTS);
       const response = await webSearch.search(query, maxResults);
       return formatWebSearchResponse(response);
     },

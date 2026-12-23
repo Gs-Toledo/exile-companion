@@ -13,13 +13,18 @@ import type { RagPort, SecretsPort, StoragePort, WebSearchPort } from '../domain
 import type { KnowledgeChunk } from '../domain/rag';
 import type { AppSettings } from '../domain/settings';
 import type { WebSearchResult } from '../domain/webSearch';
-import { ContextBudgetManager, deduplicateCitations } from './contextBudgetManager';
+import {
+  ContextBudgetManager,
+  deduplicateCitations,
+  getContextCharBudget,
+} from './contextBudgetManager';
 import type { SystemPromptComposer } from './systemPromptComposer';
 import type { AgentToolContext, ToolRegistry } from './toolRegistry';
 
 const DEFAULT_MAX_HISTORY_MESSAGES = 20;
 const DEFAULT_PRE_RETRIEVAL_RAG_LIMIT = 6;
 const DEFAULT_PRE_RETRIEVAL_WEB_LIMIT = 5;
+const TRUNCATED_TOOL_SUFFIX = '...[truncated for context budget]';
 export const MAX_TOOL_ROUNDS = 3;
 export const OMITTED_IMAGE_NOTE = '[image omitted — active model does not support vision]';
 
@@ -83,6 +88,17 @@ function assertNotAborted(provider: LlmProvider, signal?: AbortSignal): void {
   if (signal?.aborted) {
     throw new LlmError('ABORTED', provider.id, `${provider.displayName} request was aborted.`);
   }
+}
+
+function capToolOutput(output: string, remaining: number): { content: string; used: number } {
+  if (output.length <= remaining) {
+    return { content: output, used: output.length };
+  }
+  if (remaining > TRUNCATED_TOOL_SUFFIX.length) {
+    const content = `${output.slice(0, remaining - TRUNCATED_TOOL_SUFFIX.length)}${TRUNCATED_TOOL_SUFFIX}`;
+    return { content, used: content.length };
+  }
+  return { content: TRUNCATED_TOOL_SUFFIX, used: Math.max(remaining, 0) };
 }
 
 /** Coordinates pre-flight guards, dual-mode RAG/Web orchestration, streaming LLM calls, and persistence. */
@@ -175,6 +191,7 @@ export class ChatOrchestrator {
         model: settings.activeModel,
         language: settings.conversationLanguage,
         hasAttachedImage,
+        contextWindow: capabilities.contextWindow,
         historyMessages,
         currentUserMessage,
         runtimeConfig,
@@ -221,6 +238,7 @@ export class ChatOrchestrator {
     model: string;
     language: AppSettings['conversationLanguage'];
     hasAttachedImage: boolean;
+    contextWindow?: number;
     historyMessages: LlmMessage[];
     currentUserMessage: LlmMessage;
     runtimeConfig: ProviderRuntimeConfig;
@@ -242,6 +260,7 @@ export class ChatOrchestrator {
       ...params.historyMessages,
       params.currentUserMessage,
     ];
+    let remainingToolBudget = getContextCharBudget(params.contextWindow);
 
     try {
       for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
@@ -260,6 +279,10 @@ export class ChatOrchestrator {
           return turn.text;
         }
 
+        if (turn.emittedDelta) {
+          params.onDelta('');
+        }
+
         llmMessages.push({
           role: 'assistant',
           content: turn.response.content,
@@ -271,11 +294,13 @@ export class ChatOrchestrator {
           params.onToolStatus?.(params.toolRegistry.getStatusLabel(call));
           const result = await params.toolRegistry.execute(call, params.toolCtx);
           params.collectedCitations.push(...result.citations);
+          const capped = capToolOutput(result.output, remainingToolBudget);
+          remainingToolBudget = Math.max(0, remainingToolBudget - capped.used);
           llmMessages.push({
             role: 'tool',
             toolCallId: call.id,
             toolName: call.name,
-            content: result.output,
+            content: capped.content,
           });
         }
       }
@@ -428,8 +453,9 @@ export class ChatOrchestrator {
     tools: ToolDefinition[] | undefined,
     onDelta: (accumulatedText: string) => void,
     signal?: AbortSignal,
-  ): Promise<{ response: LlmResponse; text: string }> {
+  ): Promise<{ response: LlmResponse; text: string; emittedDelta: boolean }> {
     let accumulated = '';
+    let emittedDelta = false;
     try {
       assertNotAborted(provider, signal);
 
@@ -441,6 +467,7 @@ export class ChatOrchestrator {
           ...(tools && tools.length > 0 ? { tools } : {}),
         },
         (delta) => {
+          emittedDelta = true;
           accumulated += delta;
           onDelta(accumulated);
         },
@@ -452,6 +479,7 @@ export class ChatOrchestrator {
       return {
         response,
         text: response.content || accumulated,
+        emittedDelta,
       };
     } catch (err) {
       if (err instanceof LlmError) {

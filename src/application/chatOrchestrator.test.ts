@@ -18,7 +18,7 @@ import {
 import type { RagPort, SecretsPort, StoragePort, WebSearchPort } from '../domain/ports';
 import { DEFAULT_RAG_MANIFEST_URL, type AppSettings } from '../domain/settings';
 import { ChatOrchestrator, MAX_TOOL_ROUNDS, OMITTED_IMAGE_NOTE } from './chatOrchestrator';
-import { ContextBudgetManager } from './contextBudgetManager';
+import { COMPACT_CONTEXT_CHAR_BUDGET, ContextBudgetManager } from './contextBudgetManager';
 import { SystemPromptComposer } from './systemPromptComposer';
 import { createDefaultToolRegistry } from './toolRegistry';
 
@@ -1007,5 +1007,160 @@ describe('ChatOrchestrator', () => {
           m.content.match(/Missing Tavily API key/i),
       ),
     ).toBe(true);
+  });
+
+  it('caps agentic tool output within COMPACT_CONTEXT_CHAR_BUDGET for 8192-context models and clamps limit: 500 to 10', async () => {
+    const storage = new InMemoryStorage(
+      createDefaultSettings({
+        activeProvider: 'ollama',
+        activeModel: 'qwen2.5:7b',
+        orchestrationMode: 'auto',
+        ragEnabled: true,
+        ragVectorEnabled: false,
+        webSearchEnabled: false,
+      }),
+    );
+
+    const rag: RagPort = {
+      search: vi.fn(async () => ({
+        chunks: [
+          {
+            id: 'huge-1',
+            title: 'Huge Knowledge Entry',
+            content: 'Z'.repeat(10000),
+            category: 'mechanic',
+            entityName: null,
+            patch: '0.2.0',
+            sourceUrl: 'https://poe2wiki.net/wiki/Huge',
+            score: 0.99,
+          },
+        ],
+        mode: 'ftsOnly' as const,
+        packPatch: '0.2.0',
+        fallbackReason: null,
+      })),
+      lookupEntity: vi.fn(),
+      getPackStatus: vi.fn(),
+      checkUpdate: vi.fn(),
+      installUpdate: vi.fn(),
+    };
+
+    const toolRegistry = createDefaultToolRegistry({ rag });
+    const { provider, streamSpy } = createFakeProvider({
+      id: 'ollama',
+      supportsTools: true,
+      contextWindow: 8192,
+      streamImpl: async (request, onDelta) => {
+        if (streamSpy.mock.calls.length === 1) {
+          return {
+            content: '',
+            model: request.model,
+            toolCalls: [
+              {
+                id: 'huge-call',
+                name: 'search_poe2_knowledge',
+                arguments: { query: 'spirit mechanics', limit: 500 },
+              },
+            ],
+          };
+        }
+        onDelta('Synthesized answer.');
+        return { content: 'Synthesized answer.', model: request.model };
+      },
+    });
+
+    const orchestrator = new ChatOrchestrator({
+      providers: new FakeProviderLookup([provider]),
+      storage,
+      secrets: new InMemorySecrets(),
+      promptComposer: new SystemPromptComposer(),
+      rag,
+      toolRegistry,
+    });
+
+    await orchestrator.sendMessage({
+      conversationId: 'conv-budget-agentic',
+      text: 'Summarize spirit mechanics',
+      onDelta: vi.fn(),
+    });
+
+    expect(rag.search).toHaveBeenCalledWith({
+      query: 'spirit mechanics',
+      category: null,
+      limit: 10,
+      useVectors: false,
+    });
+
+    const toolMessage = streamSpy.mock.calls[1][0].messages.find((m) => m.role === 'tool');
+    expect(toolMessage).toBeDefined();
+    expect(toolMessage!.content.length).toBeLessThanOrEqual(COMPACT_CONTEXT_CHAR_BUDGET);
+    expect(toolMessage!.content).toContain('...[truncated for context budget]');
+  });
+
+  it('clears transient preamble deltas with empty string before tool execution and saves final answer', async () => {
+    const storage = new InMemoryStorage(
+      createDefaultSettings({
+        activeProvider: 'openai',
+        activeModel: 'gpt-4o',
+        orchestrationMode: 'auto',
+        ragEnabled: true,
+      }),
+    );
+    const secrets = new InMemorySecrets();
+    await secrets.saveApiKey('openai', 'sk-test');
+
+    const rag: RagPort = {
+      search: vi.fn(async () => ({
+        chunks: [],
+        mode: 'ftsOnly' as const,
+        packPatch: '0.2.0',
+        fallbackReason: null,
+      })),
+      lookupEntity: vi.fn(),
+      getPackStatus: vi.fn(),
+      checkUpdate: vi.fn(),
+      installUpdate: vi.fn(),
+    };
+
+    const toolRegistry = createDefaultToolRegistry({ rag });
+    const deltas: string[] = [];
+    const { provider, streamSpy } = createFakeProvider({
+      id: 'openai',
+      requiresApiKey: true,
+      secretId: 'openai',
+      supportsTools: true,
+      streamImpl: async (request, onDelta) => {
+        if (streamSpy.mock.calls.length === 1) {
+          onDelta('Let me check...');
+          return {
+            content: 'Let me check...',
+            model: request.model,
+            toolCalls: [
+              { id: 'pre-1', name: 'search_poe2_knowledge', arguments: { query: 'spirit' } },
+            ],
+          };
+        }
+        onDelta('Final answer');
+        return { content: 'Final answer', model: request.model };
+      },
+    });
+
+    const orchestrator = new ChatOrchestrator({
+      providers: new FakeProviderLookup([provider]),
+      storage,
+      secrets,
+      promptComposer: new SystemPromptComposer(),
+      rag,
+      toolRegistry,
+    });
+
+    const result = await orchestrator.sendMessage({
+      conversationId: 'conv-preamble',
+      text: 'Check Spirit',
+      onDelta: (accumulated) => deltas.push(accumulated),
+    });
+
+    expect(deltas).toEqual(['Let me check...', '', 'Final answer']);
+    expect(result.assistantMessage.content).toBe('Final answer');
   });
 });
