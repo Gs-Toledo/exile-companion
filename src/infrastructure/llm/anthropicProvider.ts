@@ -103,16 +103,26 @@ function buildAnthropicBody(
     }
 
     if (msg.role === 'tool') {
-      mappedMessages.push({
-        role: 'user',
-        content: [
-          {
-            type: 'tool_result',
-            tool_use_id: msg.toolCallId ?? '',
-            content: msg.content,
-          },
-        ],
-      });
+      const toolResultBlock: AnthropicContentBlock = {
+        type: 'tool_result',
+        tool_use_id: msg.toolCallId ?? '',
+        content: msg.content,
+      };
+      const prev = mappedMessages[mappedMessages.length - 1];
+      if (
+        prev &&
+        prev.role === 'user' &&
+        Array.isArray(prev.content) &&
+        prev.content.length > 0 &&
+        prev.content.every((block) => block.type === 'tool_result')
+      ) {
+        prev.content.push(toolResultBlock);
+      } else {
+        mappedMessages.push({
+          role: 'user',
+          content: [toolResultBlock],
+        });
+      }
       continue;
     }
 

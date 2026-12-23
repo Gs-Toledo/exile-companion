@@ -74,17 +74,26 @@ function buildGeminiBody(messages: LlmMessage[], tools?: ToolDefinition[]): Gemi
     }
 
     if (msg.role === 'tool') {
-      contents.push({
-        role: 'user',
-        parts: [
-          {
-            functionResponse: {
-              name: msg.toolName ?? '',
-              response: { result: msg.content },
-            },
-          },
-        ],
-      });
+      const responsePart: GeminiPart = {
+        functionResponse: {
+          name: msg.toolName ?? '',
+          response: { result: msg.content },
+        },
+      };
+      const prev = contents[contents.length - 1];
+      if (
+        prev &&
+        prev.role === 'user' &&
+        prev.parts.length > 0 &&
+        prev.parts.every((part) => 'functionResponse' in part)
+      ) {
+        prev.parts.push(responsePart);
+      } else {
+        contents.push({
+          role: 'user',
+          parts: [responsePart],
+        });
+      }
       continue;
     }
 

@@ -906,4 +906,158 @@ describe('LLM provider adapters', () => {
       ],
     });
   });
+
+  it('AnthropicProvider coalesces consecutive tool messages into a single user message with multiple tool_result blocks', async () => {
+    const fetchMock = vi.fn<FetchFn>().mockResolvedValueOnce(
+      makeStreamResponse([
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Combined."}}\n\n',
+        'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+        'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+      ]),
+    );
+
+    const provider = new AnthropicProvider(fetchMock);
+    const response = await provider.streamChat(
+      {
+        model: 'claude-sonnet-4-20250514',
+        config: { apiKey: 'ant-key' },
+        tools: sampleTools,
+        messages: [
+          { role: 'user', content: 'Compare Spirit changes in patch 0.2' },
+          {
+            role: 'assistant',
+            content: '',
+            toolCalls: [
+              { id: 'toolu_rag', name: 'rag_search', arguments: { query: 'Spirit' } },
+              { id: 'toolu_web', name: 'web_search', arguments: { query: 'poe2 0.2 spirit' } },
+            ],
+          },
+          {
+            role: 'tool',
+            toolCallId: 'toolu_rag',
+            toolName: 'rag_search',
+            content: '{"chunks":[{"title":"Spirit"}]}',
+          },
+          {
+            role: 'tool',
+            toolCallId: 'toolu_web',
+            toolName: 'web_search',
+            content: '{"results":[{"title":"Patch 0.2"}]}',
+          },
+        ],
+      },
+      () => {},
+    );
+
+    expect(response).toEqual({ content: 'Combined.', model: 'claude-sonnet-4-20250514' });
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body.messages).toEqual([
+      { role: 'user', content: 'Compare Spirit changes in patch 0.2' },
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'toolu_rag',
+            name: 'rag_search',
+            input: { query: 'Spirit' },
+          },
+          {
+            type: 'tool_use',
+            id: 'toolu_web',
+            name: 'web_search',
+            input: { query: 'poe2 0.2 spirit' },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'toolu_rag',
+            content: '{"chunks":[{"title":"Spirit"}]}',
+          },
+          {
+            type: 'tool_result',
+            tool_use_id: 'toolu_web',
+            content: '{"results":[{"title":"Patch 0.2"}]}',
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('GeminiProvider coalesces consecutive tool messages into a single user Content with multiple functionResponse parts', async () => {
+    const fetchMock = vi.fn<FetchFn>().mockResolvedValueOnce(
+      makeStreamResponse([
+        'data: {"candidates":[{"content":{"parts":[{"text":"Combined."}]}}]}\n',
+        'data: [DONE]\n',
+      ]),
+    );
+
+    const provider = new GeminiProvider(fetchMock);
+    const response = await provider.streamChat(
+      {
+        model: 'gemini-2.5-flash',
+        config: { apiKey: 'gem-key' },
+        tools: sampleTools,
+        messages: [
+          { role: 'user', content: 'Compare Spirit changes in patch 0.2' },
+          {
+            role: 'assistant',
+            content: '',
+            toolCalls: [
+              { id: 'gemini-call-0', name: 'rag_search', arguments: { query: 'Spirit' } },
+              { id: 'gemini-call-1', name: 'web_search', arguments: { query: 'poe2 0.2 spirit' } },
+            ],
+          },
+          {
+            role: 'tool',
+            toolCallId: 'gemini-call-0',
+            toolName: 'rag_search',
+            content: '{"chunks":[{"title":"Spirit"}]}',
+          },
+          {
+            role: 'tool',
+            toolCallId: 'gemini-call-1',
+            toolName: 'web_search',
+            content: '{"results":[{"title":"Patch 0.2"}]}',
+          },
+        ],
+      },
+      () => {},
+    );
+
+    expect(response).toEqual({ content: 'Combined.', model: 'gemini-2.5-flash' });
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body.contents).toEqual([
+      { role: 'user', parts: [{ text: 'Compare Spirit changes in patch 0.2' }] },
+      {
+        role: 'model',
+        parts: [
+          { functionCall: { name: 'rag_search', args: { query: 'Spirit' } } },
+          { functionCall: { name: 'web_search', args: { query: 'poe2 0.2 spirit' } } },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              name: 'rag_search',
+              response: { result: '{"chunks":[{"title":"Spirit"}]}' },
+            },
+          },
+          {
+            functionResponse: {
+              name: 'web_search',
+              response: { result: '{"results":[{"title":"Patch 0.2"}]}' },
+            },
+          },
+        ],
+      },
+    ]);
+  });
 });
