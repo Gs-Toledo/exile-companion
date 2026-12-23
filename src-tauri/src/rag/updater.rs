@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
@@ -249,6 +249,7 @@ pub struct KnowledgePackUpdater {
     db_path: PathBuf,
     fetcher: Arc<dyn PackHttpFetcher>,
     store: Arc<dyn KnowledgeStore>,
+    install_lock: Mutex<()>,
 }
 
 impl KnowledgePackUpdater {
@@ -261,6 +262,7 @@ impl KnowledgePackUpdater {
             db_path,
             fetcher,
             store,
+            install_lock: Mutex::new(()),
         }
     }
 
@@ -282,6 +284,13 @@ impl KnowledgePackUpdater {
     }
 
     pub fn download_and_install(&self, manifest: &PackManifest) -> Result<PackStatus, RagError> {
+        let _install_guard = self.install_lock.try_lock().map_err(|err| match err {
+            TryLockError::WouldBlock => {
+                RagError::Io("Knowledge pack update already in progress".to_string())
+            }
+            TryLockError::Poisoned(_) => RagError::LockPoisoned,
+        })?;
+
         ensure_parent_dir(&self.db_path)?;
         let tmp_path = sidecar_path(&self.db_path, ".tmp");
         let bak_path = sidecar_path(&self.db_path, ".bak");
@@ -783,5 +792,142 @@ mod tests {
             std::fs::read(&target_path).expect("read preserved target"),
             b"user-updated-v2"
         );
+    }
+
+    #[test]
+    fn test_updater_rejects_concurrent_install_without_touching_tmp() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        struct GateFetcher {
+            calls: AtomicUsize,
+            v2_bytes: Vec<u8>,
+            follow_up_bytes: Mutex<Option<Vec<u8>>>,
+            entered_tx: Mutex<Option<mpsc::Sender<()>>>,
+            release_rx: Mutex<mpsc::Receiver<()>>,
+        }
+
+        impl PackHttpFetcher for GateFetcher {
+            fn fetch_text(&self, _url: &str) -> Result<String, RagError> {
+                Err(RagError::Network("unused".to_string()))
+            }
+
+            fn download_to_path(&self, _url: &str, dest: &Path) -> Result<(), RagError> {
+                let call_idx = self.calls.fetch_add(1, Ordering::SeqCst);
+                if call_idx == 0 {
+                    std::fs::write(dest, &self.v2_bytes)
+                        .map_err(|err| RagError::Io(err.to_string()))?;
+                    if let Some(tx) = self.entered_tx.lock().expect("tx lock").take() {
+                        let _ = tx.send(());
+                    }
+                    let _ = self
+                        .release_rx
+                        .lock()
+                        .expect("rx lock")
+                        .recv_timeout(Duration::from_secs(5));
+                    Ok(())
+                } else if let Some(bytes) = self.follow_up_bytes.lock().expect("bytes lock").take()
+                {
+                    std::fs::write(dest, bytes).map_err(|err| RagError::Io(err.to_string()))
+                } else {
+                    std::fs::write(dest, b"overwritten-by-concurrent-install")
+                        .map_err(|err| RagError::Io(err.to_string()))
+                }
+            }
+        }
+
+        let temp = TempDir::new();
+        let db_path = temp.path.join("knowledge.sqlite");
+        seed_valid_pack(&db_path, "1.0.0", "0.2.0", "alpha old mechanics");
+        let store = Arc::new(
+            SqliteKnowledgeStore::new(db_path.clone(), Arc::new(StubEmbedder))
+                .expect("store should open v1"),
+        );
+
+        let v2_stage = temp.path.join("v2-stage.sqlite");
+        seed_valid_pack(&v2_stage, "2.0.0", "0.3.0", "omega updated mechanics");
+        let v2_bytes = std::fs::read(&v2_stage).expect("read v2 pack bytes");
+        let v2_manifest = make_manifest("2.0.0", "0.3.0", sha256_hex(&v2_bytes), v2_bytes.len() as u64);
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let fetcher = Arc::new(GateFetcher {
+            calls: AtomicUsize::new(0),
+            v2_bytes: v2_bytes.clone(),
+            follow_up_bytes: Mutex::new(None),
+            entered_tx: Mutex::new(Some(entered_tx)),
+            release_rx: Mutex::new(release_rx),
+        });
+        let updater = Arc::new(KnowledgePackUpdater::new(
+            db_path.clone(),
+            fetcher.clone(),
+            store.clone(),
+        ));
+
+        let updater_t1 = Arc::clone(&updater);
+        let manifest_t1 = v2_manifest.clone();
+        let handle = std::thread::spawn(move || updater_t1.download_and_install(&manifest_t1));
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("first install should enter download_to_path");
+
+        let second_manifest = make_manifest(
+            "3.0.0",
+            "0.4.0",
+            sha256_hex(b"other"),
+            5,
+        );
+        let second_err = updater
+            .download_and_install(&second_manifest)
+            .expect_err("concurrent install must be rejected");
+        match second_err {
+            RagError::Io(msg) => assert!(
+                msg.contains("already in progress"),
+                "unexpected Io error message: {msg}"
+            ),
+            other => panic!("expected RagError::Io('...already in progress...'), got {other:?}"),
+        }
+
+        // Only the first install should have touched the fetcher or .tmp file.
+        assert_eq!(fetcher.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            std::fs::read(sidecar_path(&db_path, ".tmp")).expect(".tmp should remain intact"),
+            v2_bytes
+        );
+
+        release_tx.send(()).expect("release first install");
+        let status = handle
+            .join()
+            .expect("first install thread should not panic")
+            .expect("first install should succeed cleanly");
+        assert!(status.installed);
+        assert_eq!(status.pack_version.as_deref(), Some("2.0.0"));
+        assert!(!sidecar_path(&db_path, ".tmp").exists());
+        assert!(!sidecar_path(&db_path, ".bak").exists());
+
+        let v2_hits = store
+            .search(&KnowledgeSearchQuery {
+                query: "omega".to_string(),
+                category: None,
+                limit: 5,
+                use_vectors: false,
+            })
+            .expect("reloaded v2 search should succeed");
+        assert_eq!(v2_hits.chunks.len(), 1);
+        assert_eq!(v2_hits.chunks[0].id, "chunk-2.0.0");
+
+        // Lock must be released after completion so a later install on the same updater succeeds.
+        let v3_stage = temp.path.join("v3-stage.sqlite");
+        seed_valid_pack(&v3_stage, "3.0.0", "0.4.0", "sigma newest mechanics");
+        let v3_bytes = std::fs::read(&v3_stage).expect("read v3 pack bytes");
+        let v3_manifest =
+            make_manifest("3.0.0", "0.4.0", sha256_hex(&v3_bytes), v3_bytes.len() as u64);
+        *fetcher.follow_up_bytes.lock().expect("bytes lock") = Some(v3_bytes);
+        let follow_up_status = updater
+            .download_and_install(&v3_manifest)
+            .expect("follow-up install on same updater should succeed");
+        assert_eq!(follow_up_status.pack_version.as_deref(), Some("3.0.0"));
     }
 }
