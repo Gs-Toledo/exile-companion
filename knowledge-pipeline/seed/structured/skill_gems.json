@@ -1,0 +1,114 @@
+[
+  {
+    "id": "gem_spark",
+    "name": "Spark",
+    "gemType": "skill",
+    "tags": ["Spell", "Lightning", "Projectile", "Duration"],
+    "spiritCost": null,
+    "description": "Launches erratic Lightning projectiles that travel along the ground until they hit enemies or expire."
+  },
+  {
+    "id": "gem_lightning_arrow",
+    "name": "Lightning Arrow",
+    "gemType": "skill",
+    "tags": ["Attack", "Bow", "Lightning", "Projectile", "Chaining"],
+    "spiritCost": null,
+    "description": "Fires a charged arrow that converts most Physical damage to Lightning and chains beams to nearby targets on hit."
+  },
+  {
+    "id": "gem_gas_arrow",
+    "name": "Gas Arrow",
+    "gemType": "skill",
+    "tags": ["Attack", "Bow", "Chaos", "AoE", "Projectile"],
+    "spiritCost": null,
+    "description": "Fires an arrow creating a poisonous gas cloud that can be detonated by Ignite or Fire skills."
+  },
+  {
+    "id": "gem_hammer_of_the_gods",
+    "name": "Hammer of the Gods",
+    "gemType": "skill",
+    "tags": ["Attack", "Melee", "Slam", "AoE", "Payoff"],
+    "spiritCost": null,
+    "description": "Calls down a colossal delayed hammer strike dealing massive Physical slam damage with high Stun buildup."
+  },
+  {
+    "id": "gem_tempest_flurry",
+    "name": "Tempest Flurry",
+    "gemType": "skill",
+    "tags": ["Attack", "Melee", "Quarterstaff", "Lightning", "Strike"],
+    "spiritCost": null,
+    "description": "Performs rapid advancing Quarterstaff strikes ending in a crackling Lightning wave."
+  },
+  {
+    "id": "gem_archmage",
+    "name": "Archmage",
+    "gemType": "spirit",
+    "tags": ["Persistent", "Buff", "Lightning", "Spell"],
+    "spiritCost": 100,
+    "description": "Reserves Spirit to grant non-Channelling Spells extra Lightning damage and added Mana cost scaling with maximum Mana."
+  },
+  {
+    "id": "gem_cast_on_freeze",
+    "name": "Cast on Freeze",
+    "gemType": "spirit",
+    "tags": ["Persistent", "Meta", "Cold", "Trigger"],
+    "spiritCost": 60,
+    "description": "Gains Energy when Freezing enemies and automatically triggers socketed Spells once Energy is full."
+  },
+  {
+    "id": "gem_grim_feast",
+    "name": "Grim Feast",
+    "gemType": "spirit",
+    "tags": ["Persistent", "Buff", "Minion", "Energy Shield"],
+    "spiritCost": 30,
+    "description": "Reserves Spirit so slain enemies and minions drop remnants that restore and overflow Energy Shield."
+  },
+  {
+    "id": "gem_herald_of_ice",
+    "name": "Herald of Ice",
+    "gemType": "spirit",
+    "tags": ["Persistent", "Buff", "Cold", "AoE", "Herald"],
+    "spiritCost": 30,
+    "description": "Adds Cold damage to attacks and shatters Frozen enemies in an icy area-of-effect explosion."
+  },
+  {
+    "id": "gem_herald_of_thunder",
+    "name": "Herald of Thunder",
+    "gemType": "spirit",
+    "tags": ["Persistent", "Buff", "Lightning", "Herald"],
+    "spiritCost": 30,
+    "description": "Adds Lightning damage to attacks and calls down lightning bolts on nearby targets after killing Shocked enemies."
+  },
+  {
+    "id": "gem_blasphemy",
+    "name": "Blasphemy",
+    "gemType": "spirit",
+    "tags": ["Persistent", "Meta", "Curse", "Aura"],
+    "spiritCost": 60,
+    "description": "Converts socketed Curse skills into a persistent Aura that automatically curses nearby enemies."
+  },
+  {
+    "id": "gem_blink",
+    "name": "Blink",
+    "gemType": "spirit",
+    "tags": ["Persistent", "Travel", "Spell"],
+    "spiritCost": 60,
+    "description": "Replaces your Dodge Roll with a short-range teleport that bypasses monsters and low obstacles."
+  },
+  {
+    "id": "gem_raging_spirits",
+    "name": "Raging Spirits",
+    "gemType": "spirit",
+    "tags": ["Persistent", "Minion", "Fire", "Spell"],
+    "spiritCost": 30,
+    "description": "Summons temporary flaming skulls whenever you cast a Fire spell."
+  },
+  {
+    "id": "gem_scattershot",
+    "name": "Scattershot",
+    "gemType": "support",
+    "tags": ["Support", "Projectile"],
+    "spiritCost": null,
+    "description": "Supported skills fire 2 additional projectiles with reduced damage and attack or cast speed."
+  }
+]

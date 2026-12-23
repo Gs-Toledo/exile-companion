@@ -1221,4 +1221,84 @@ mod tests {
         assert!(reloaded_fallback.fallback_reason.is_some());
         assert_eq!(reloaded_fallback.chunks[0].id, "c-spirit");
     }
+
+    #[test]
+    fn test_bundled_knowledge_seed_sqlite_opens_and_queries_cleanly() {
+        let seed_path = PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/resources/knowledge-seed.sqlite"
+        ));
+        assert!(
+            seed_path.exists(),
+            "bundled seed pack missing at {}",
+            seed_path.display()
+        );
+
+        crate::rag::updater::validate_knowledge_pack_schema(&seed_path)
+            .expect("bundled seed pack schema must match Rust validator");
+
+        let store = SqliteKnowledgeStore::new(
+            seed_path,
+            Arc::new(FakeQueryEmbedder {
+                model_id: FAKE_MODEL_ID,
+                vector: vec![1.0, 0.0, 0.0],
+            }),
+        )
+        .expect("SqliteKnowledgeStore should open bundled seed pack");
+
+        let status = store.status().expect("status should succeed");
+        assert!(status.installed);
+        assert!(
+            status.chunk_count >= 10,
+            "expected >= 10 chunks, got {}",
+            status.chunk_count
+        );
+        assert_eq!(status.pack_version.as_deref(), Some("0.1.0-seed"));
+        assert_eq!(status.patch_version.as_deref(), Some("0.2.0"));
+
+        let fts_hits = store
+            .search(&KnowledgeSearchQuery {
+                query: "Spirit Uncut Gems".to_string(),
+                category: None,
+                limit: 5,
+                use_vectors: false,
+            })
+            .expect("FTS5 query on bundled seed should succeed");
+        assert_eq!(fts_hits.mode, SearchMode::FtsOnly);
+        assert!(
+            !fts_hits.chunks.is_empty(),
+            "expected FTS5 hits for 'Spirit Uncut Gems'"
+        );
+
+        // With vectors requested on a vectorless seed pack, search must degrade cleanly to FTS.
+        let degraded = store
+            .search(&KnowledgeSearchQuery {
+                query: "Spirit Uncut Gems".to_string(),
+                category: None,
+                limit: 5,
+                use_vectors: true,
+            })
+            .expect("vector toggle on vectorless seed must degrade cleanly");
+        assert_eq!(degraded.mode, SearchMode::FtsFallback);
+        assert!(degraded.fallback_reason.is_some());
+        assert!(!degraded.chunks.is_empty());
+
+        let ci = store
+            .lookup_entity("Chaos Inoculation", 5)
+            .expect("Chaos Inoculation lookup should succeed");
+        assert!(
+            ci.passive_nodes
+                .iter()
+                .any(|node| node.name == "Chaos Inoculation"),
+            "expected Chaos Inoculation in passive_nodes"
+        );
+
+        let spark = store
+            .lookup_entity("Spark", 5)
+            .expect("Spark lookup should succeed");
+        assert!(
+            spark.skill_gems.iter().any(|gem| gem.name == "Spark"),
+            "expected Spark in skill_gems"
+        );
+    }
 }

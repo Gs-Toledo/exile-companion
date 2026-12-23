@@ -1,0 +1,119 @@
+name: Build Knowledge Pack
+
+on:
+  workflow_dispatch:
+    inputs:
+      patch_version:
+        description: 'Path of Exile 2 patch version (e.g. 0.2.0)'
+        required: true
+        type: string
+        default: '0.2.0'
+      pack_version:
+        description: 'Knowledge pack release version (e.g. 0.2.0-1)'
+        required: true
+        type: string
+        default: '0.2.0-1'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    env:
+      PATCH_VERSION: ${{ inputs.patch_version }}
+      PACK_VERSION: ${{ inputs.pack_version }}
+      RELEASE_TAG: knowledge-pack-v${{ inputs.pack_version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+
+      - name: Run knowledge-pipeline unit tests
+        run: npm --prefix knowledge-pipeline test
+
+      - name: Build PoE 2 knowledge pack with CC-licensed poe2wiki.net fetch
+        run: |
+          mkdir -p dist-pack
+          PACK_FILE="dist-pack/poe2-knowledge-${PATCH_VERSION}.sqlite"
+          MANIFEST_FILE="dist-pack/manifest.json"
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/poe2-knowledge-${PATCH_VERSION}.sqlite"
+          npm --prefix knowledge-pipeline run build-pack -- \
+            --out "$PACK_FILE" \
+            --manifest "$MANIFEST_FILE" \
+            --pack-version "$PACK_VERSION" \
+            --patch-version "$PATCH_VERSION" \
+            --download-url "$DOWNLOAD_URL" \
+            --fetch-wiki
+
+      - name: Verify generated SQLite schema, FTS5 search, and SHA-256 manifest
+        run: |
+          node --input-type=module <<'EOF'
+          import assert from 'node:assert/strict';
+          import { createHash } from 'node:crypto';
+          import fs from 'node:fs';
+          import { DatabaseSync } from 'node:sqlite';
+
+          const patchVersion = process.env.PATCH_VERSION;
+          const packVersion = process.env.PACK_VERSION;
+          const packFile = `dist-pack/poe2-knowledge-${patchVersion}.sqlite`;
+          const manifestFile = 'dist-pack/manifest.json';
+
+          const bytes = fs.readFileSync(packFile);
+          const actualSha = createHash('sha256').update(bytes).digest('hex');
+          const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+
+          assert.equal(manifest.packVersion, packVersion);
+          assert.equal(manifest.patchVersion, patchVersion);
+          assert.equal(manifest.sha256, actualSha);
+          assert.equal(manifest.sizeBytes, bytes.byteLength);
+
+          const requiredTables = [
+            'pack_metadata',
+            'chunks',
+            'chunks_fts',
+            'chunk_embeddings',
+            'passive_nodes',
+            'item_bases',
+            'mod_pools',
+            'skill_gems',
+          ];
+
+          const db = new DatabaseSync(packFile, { readOnly: true });
+          try {
+            const tables = new Set(
+              db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name),
+            );
+            for (const table of requiredTables) {
+              assert.ok(tables.has(table), `Missing required table: ${table}`);
+            }
+            const chunkCount = db.prepare('SELECT COUNT(*) AS count FROM chunks').get().count;
+            assert.ok(chunkCount >= 10, `Expected >= 10 chunks, got ${chunkCount}`);
+            const hits = db
+              .prepare("SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH 'Spirit Uncut Gems' LIMIT 5")
+              .all();
+            assert.ok(hits.length >= 1, 'Expected FTS5 search hits for Spirit Uncut Gems');
+            console.log(`Verified ${packFile}: ${chunkCount} chunks, sha256=${actualSha}`);
+          } finally {
+            db.close();
+          }
+          EOF
+
+      - name: Upload knowledge pack to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PACK_FILE="dist-pack/poe2-knowledge-${PATCH_VERSION}.sqlite"
+          MANIFEST_FILE="dist-pack/manifest.json"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$PACK_FILE" "$MANIFEST_FILE" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$PACK_FILE" "$MANIFEST_FILE" \
+              --title "PoE 2 Knowledge Pack ${PACK_VERSION} (Patch ${PATCH_VERSION})" \
+              --notes "Automated open-source PoE 2 knowledge pack built from authored guides, structured seed data, and CC-licensed poe2wiki.net API extracts." \
+              --latest
+          fi

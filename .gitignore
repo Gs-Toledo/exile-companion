@@ -20,6 +20,7 @@ src-tauri/gen/schemas/
 
 # Local databases
 *.sqlite*
+!src-tauri/resources/knowledge-seed.sqlite
 
 # Logs
 logs/

@@ -1,0 +1,122 @@
+[
+  {
+    "id": 1001,
+    "name": "Chaos Inoculation",
+    "nodeType": "keystone",
+    "stats": [
+      "Maximum Life becomes 1",
+      "Immune to Chaos Damage",
+      "Immune to Bleeding"
+    ],
+    "description": "Eliminates Chaos damage and Bleeding risk for Energy Shield builds by reducing maximum Life to 1."
+  },
+  {
+    "id": 1002,
+    "name": "Mind Over Matter",
+    "nodeType": "keystone",
+    "stats": [
+      "All Damage is taken from Mana before Life",
+      "50% less Mana Recovery rate"
+    ],
+    "description": "Redirects incoming damage to Mana before Life at the cost of slower Mana recovery."
+  },
+  {
+    "id": 1003,
+    "name": "Eldritch Battery",
+    "nodeType": "keystone",
+    "stats": [
+      "Converts all Energy Shield to Mana",
+      "Doubles Mana cost of Skills"
+    ],
+    "description": "Converts maximum Energy Shield into maximum Mana while doubling skill Mana costs; frequently paired with Mind Over Matter."
+  },
+  {
+    "id": 1004,
+    "name": "Acrobatics",
+    "nodeType": "keystone",
+    "stats": [
+      "Can Evade all Hits",
+      "70% less Evasion Rating"
+    ],
+    "description": "Allows Evasion to avoid area-of-effect slams and unblockable hits at the cost of substantially reduced Evasion Rating."
+  },
+  {
+    "id": 1005,
+    "name": "Giant's Blood",
+    "nodeType": "keystone",
+    "stats": [
+      "You can wield Two-Handed Axes, Maces and Swords in one hand",
+      "Triple Attribute Requirements of Martial Weapons"
+    ],
+    "description": "Enables dual-wielding two-handed weapons or pairing a two-handed weapon with a Shield at triple attribute requirements."
+  },
+  {
+    "id": 1006,
+    "name": "Resolute Technique",
+    "nodeType": "keystone",
+    "stats": [
+      "Your hits can't be Evaded",
+      "Never deal Critical Hits"
+    ],
+    "description": "Removes Accuracy requirements for attack builds while disabling Critical Hits."
+  },
+  {
+    "id": 1007,
+    "name": "Iron Reflexes",
+    "nodeType": "keystone",
+    "stats": [
+      "Converts all Evasion Rating to Armour",
+      "Dexterity provides no bonus to Evasion Rating"
+    ],
+    "description": "Turns all Evasion Rating into Armour for pure physical mitigation builds."
+  },
+  {
+    "id": 1008,
+    "name": "Eternal Youth",
+    "nodeType": "keystone",
+    "stats": [
+      "Life Flasks apply to Energy Shield instead of Life",
+      "50% less Life Regeneration Rate and Recovery from Flasks",
+      "Cannot Recharge Energy Shield"
+    ],
+    "description": "Replaces passive Energy Shield Recharge with Life Flask recovery directed into Energy Shield."
+  },
+  {
+    "id": 1009,
+    "name": "Pain Attunement",
+    "nodeType": "keystone",
+    "stats": [
+      "30% more Critical Damage Bonus when on Low Life",
+      "30% less Critical Damage Bonus when not on Low Life"
+    ],
+    "description": "Amplifies critical damage on Low Life while penalizing non-Low Life critical strikes."
+  },
+  {
+    "id": 1010,
+    "name": "Zealot's Oath",
+    "nodeType": "keystone",
+    "stats": [
+      "Excess Life Recovery from Regeneration is applied to Energy Shield"
+    ],
+    "description": "Spills surplus Life regeneration into Energy Shield once Life is full."
+  },
+  {
+    "id": 1011,
+    "name": "Avatar of Fire",
+    "nodeType": "keystone",
+    "stats": [
+      "75% of Damage Converted to Fire Damage",
+      "Deal no Non-Fire Damage"
+    ],
+    "description": "Converts most hit damage to Fire while preventing all non-Fire damage."
+  },
+  {
+    "id": 2001,
+    "name": "Lord of Horrors",
+    "nodeType": "notable",
+    "stats": [
+      "12% reduced Reservation of Minion Skills"
+    ],
+    "description": "Notable passive lowering the Spirit reservation cost of Minion skills."
+  }
+]

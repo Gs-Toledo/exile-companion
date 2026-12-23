@@ -1,0 +1,106 @@
+[
+  {
+    "id": "sceptre_rattling",
+    "name": "Rattling Sceptre",
+    "itemClass": "Sceptres",
+    "implicitMods": [
+      "Grants Skill: Skeletal Warrior",
+      "+100 to Spirit"
+    ],
+    "requirements": { "str": 10, "int": 16 }
+  },
+  {
+    "id": "sceptre_omen",
+    "name": "Omen Sceptre",
+    "itemClass": "Sceptres",
+    "implicitMods": [
+      "Grants Skill: Malice",
+      "+100 to Spirit"
+    ],
+    "requirements": { "str": 22, "int": 41 }
+  },
+  {
+    "id": "bow_dualstring",
+    "name": "Dualstring Bow",
+    "itemClass": "Bows",
+    "implicitMods": [
+      "Bow Attacks fire an additional Arrow"
+    ],
+    "requirements": { "dex": 78 }
+  },
+  {
+    "id": "bow_gemini",
+    "name": "Gemini Bow",
+    "itemClass": "Bows",
+    "implicitMods": [
+      "Bow Attacks fire an additional Arrow"
+    ],
+    "requirements": { "dex": 163 }
+  },
+  {
+    "id": "wand_attuned",
+    "name": "Attuned Wand",
+    "itemClass": "Wands",
+    "implicitMods": [
+      "Grants Skill: Mana Drain"
+    ],
+    "requirements": { "int": 45 }
+  },
+  {
+    "id": "wand_withered",
+    "name": "Withered Wand",
+    "itemClass": "Wands",
+    "implicitMods": [
+      "Grants Skill: Chaos Bolt"
+    ],
+    "requirements": { "int": 18 }
+  },
+  {
+    "id": "quarterstaff_long",
+    "name": "Long Quarterstaff",
+    "itemClass": "Quarterstaves",
+    "implicitMods": [
+      "12% increased Stun Buildup"
+    ],
+    "requirements": { "dex": 22, "int": 22 }
+  },
+  {
+    "id": "body_hexers_robe",
+    "name": "Hexer's Robe",
+    "itemClass": "Body Armours",
+    "implicitMods": [],
+    "requirements": { "int": 89 }
+  },
+  {
+    "id": "body_waxed_jacket",
+    "name": "Waxed Jacket",
+    "itemClass": "Body Armours",
+    "implicitMods": [],
+    "requirements": { "dex": 64, "int": 64 }
+  },
+  {
+    "id": "body_vaal_cuirass",
+    "name": "Vaal Cuirass",
+    "itemClass": "Body Armours",
+    "implicitMods": [],
+    "requirements": { "str": 135 }
+  },
+  {
+    "id": "amulet_solar",
+    "name": "Solar Amulet",
+    "itemClass": "Amulets",
+    "implicitMods": [
+      "+(10-15) to Spirit"
+    ],
+    "requirements": { "level": 30 }
+  },
+  {
+    "id": "ring_prismatic",
+    "name": "Prismatic Ring",
+    "itemClass": "Rings",
+    "implicitMods": [
+      "+(7-10)% to all Elemental Resistances"
+    ],
+    "requirements": { "level": 35 }
+  }
+]

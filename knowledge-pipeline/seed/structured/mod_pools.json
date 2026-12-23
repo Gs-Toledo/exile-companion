@@ -1,0 +1,162 @@
+[
+  {
+    "id": "mod_life_body_t1",
+    "modGroup": "IncreasedLife",
+    "affixType": "prefix",
+    "itemClass": "Body Armours",
+    "tier": 1,
+    "minIlvl": 73,
+    "text": "+(145-169) to maximum Life",
+    "tags": ["life"]
+  },
+  {
+    "id": "mod_life_body_t2",
+    "modGroup": "IncreasedLife",
+    "affixType": "prefix",
+    "itemClass": "Body Armours",
+    "tier": 2,
+    "minIlvl": 64,
+    "text": "+(120-144) to maximum Life",
+    "tags": ["life"]
+  },
+  {
+    "id": "mod_spirit_body_t1",
+    "modGroup": "IncreasedSpirit",
+    "affixType": "prefix",
+    "itemClass": "Body Armours",
+    "tier": 1,
+    "minIlvl": 66,
+    "text": "+(51-60) to Spirit",
+    "tags": ["spirit"]
+  },
+  {
+    "id": "mod_spirit_amulet_t1",
+    "modGroup": "IncreasedSpirit",
+    "affixType": "prefix",
+    "itemClass": "Amulets",
+    "tier": 1,
+    "minIlvl": 70,
+    "text": "+(41-50) to Spirit",
+    "tags": ["spirit"]
+  },
+  {
+    "id": "mod_movespeed_boots_t1",
+    "modGroup": "MovementVelocity",
+    "affixType": "prefix",
+    "itemClass": "Boots",
+    "tier": 1,
+    "minIlvl": 82,
+    "text": "35% increased Movement Speed",
+    "tags": ["speed"]
+  },
+  {
+    "id": "mod_movespeed_boots_t2",
+    "modGroup": "MovementVelocity",
+    "affixType": "prefix",
+    "itemClass": "Boots",
+    "tier": 2,
+    "minIlvl": 65,
+    "text": "30% increased Movement Speed",
+    "tags": ["speed"]
+  },
+  {
+    "id": "mod_fire_res_t1",
+    "modGroup": "FireResistance",
+    "affixType": "suffix",
+    "itemClass": "Armour",
+    "tier": 1,
+    "minIlvl": 82,
+    "text": "+(41-45)% to Fire Resistance",
+    "tags": ["elemental", "fire", "resistance"]
+  },
+  {
+    "id": "mod_cold_res_t1",
+    "modGroup": "ColdResistance",
+    "affixType": "suffix",
+    "itemClass": "Armour",
+    "tier": 1,
+    "minIlvl": 82,
+    "text": "+(41-45)% to Cold Resistance",
+    "tags": ["elemental", "cold", "resistance"]
+  },
+  {
+    "id": "mod_lightning_res_t1",
+    "modGroup": "LightningResistance",
+    "affixType": "suffix",
+    "itemClass": "Armour",
+    "tier": 1,
+    "minIlvl": 82,
+    "text": "+(41-45)% to Lightning Resistance",
+    "tags": ["elemental", "lightning", "resistance"]
+  },
+  {
+    "id": "mod_chaos_res_t1",
+    "modGroup": "ChaosResistance",
+    "affixType": "suffix",
+    "itemClass": "Armour",
+    "tier": 1,
+    "minIlvl": 81,
+    "text": "+(24-27)% to Chaos Resistance",
+    "tags": ["chaos", "resistance"]
+  },
+  {
+    "id": "mod_minion_lvl_sceptre_t1",
+    "modGroup": "MinionSkillGemLevel",
+    "affixType": "suffix",
+    "itemClass": "Sceptres",
+    "tier": 1,
+    "minIlvl": 78,
+    "text": "+4 to Level of all Minion Skills",
+    "tags": ["minion", "gem"]
+  },
+  {
+    "id": "mod_minion_lvl_sceptre_t2",
+    "modGroup": "MinionSkillGemLevel",
+    "affixType": "suffix",
+    "itemClass": "Sceptres",
+    "tier": 2,
+    "minIlvl": 55,
+    "text": "+3 to Level of all Minion Skills",
+    "tags": ["minion", "gem"]
+  },
+  {
+    "id": "mod_spell_lvl_wand_t1",
+    "modGroup": "AllSpellSkillGemLevel",
+    "affixType": "suffix",
+    "itemClass": "Wands",
+    "tier": 1,
+    "minIlvl": 81,
+    "text": "+5 to Level of all Lightning Spell Skills",
+    "tags": ["spell", "lightning", "gem"]
+  },
+  {
+    "id": "mod_phys_pct_bow_t1",
+    "modGroup": "LocalIncreasedPhysicalDamagePercent",
+    "affixType": "prefix",
+    "itemClass": "Bows",
+    "tier": 1,
+    "minIlvl": 82,
+    "text": "(170-179)% increased Physical Damage",
+    "tags": ["physical", "damage", "attack"]
+  },
+  {
+    "id": "mod_crit_chance_weapon_t1",
+    "modGroup": "LocalCriticalStrikeChance",
+    "affixType": "suffix",
+    "itemClass": "Bows",
+    "tier": 1,
+    "minIlvl": 73,
+    "text": "+(4.21-5.00)% to Critical Hit Chance",
+    "tags": ["critical", "attack"]
+  },
+  {
+    "id": "mod_es_body_t1",
+    "modGroup": "LocalIncreasedEnergyShieldPercent",
+    "affixType": "prefix",
+    "itemClass": "Body Armours",
+    "tier": 1,
+    "minIlvl": 78,
+    "text": "(101-110)% increased Energy Shield",
+    "tags": ["defences", "energy_shield"]
+  }
+]

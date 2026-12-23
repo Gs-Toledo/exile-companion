@@ -1,0 +1,12 @@
+{
+  "name": "exile-companion-knowledge-pipeline",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Offline PoE 2 open knowledge pack builder for Exile Companion (zero native dependencies; uses Node node:sqlite).",
+  "scripts": {
+    "test": "node --test src/builder.test.ts",
+    "build-pack": "node src/cli.ts",
+    "typecheck": "node ../node_modules/typescript/bin/tsc --noEmit -p tsconfig.json"
+  }
+}
