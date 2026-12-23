@@ -7,6 +7,8 @@ import {
   type ProviderCapabilities,
   type ProviderId,
   type ProviderSecretId,
+  type ToolCall,
+  type ToolDefinition,
 } from '../../domain/llm';
 import type { FetchFn } from './providerRegistry';
 import { parseSseStream } from './sseParser';
@@ -24,15 +26,45 @@ type OpenAiContentPart =
   | { type: 'text'; text: string }
   | { type: 'image_url'; image_url: { url: string } };
 
+interface OpenAiToolPayload {
+  type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
+interface OpenAiToolCallPayload {
+  id: string;
+  type: 'function';
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
 interface OpenAiMessagePayload {
   role: LlmMessage['role'];
-  content: string | OpenAiContentPart[];
+  content: string | OpenAiContentPart[] | null;
+  tool_call_id?: string;
+  tool_calls?: OpenAiToolCallPayload[];
+}
+
+interface OpenAiStreamToolCallDelta {
+  index?: number;
+  id?: string;
+  function?: {
+    name?: string;
+    arguments?: string;
+  };
 }
 
 interface OpenAiStreamChunk {
   choices?: Array<{
     delta?: {
       content?: string | null;
+      tool_calls?: OpenAiStreamToolCallDelta[];
     };
   }>;
   error?: {
@@ -40,8 +72,57 @@ interface OpenAiStreamChunk {
   };
 }
 
+function parseJsonObject(raw: string): Record<string, unknown> {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return {};
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function toOpenAiTools(tools: ToolDefinition[]): OpenAiToolPayload[] {
+  return tools.map((tool) => ({
+    type: 'function',
+    function: {
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parametersSchema,
+    },
+  }));
+}
+
 function toOpenAiMessages(messages: LlmMessage[]): OpenAiMessagePayload[] {
   return messages.map((msg) => {
+    if (msg.role === 'tool') {
+      return {
+        role: 'tool',
+        tool_call_id: msg.toolCallId ?? '',
+        content: msg.content,
+      };
+    }
+
+    if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
+      return {
+        role: 'assistant',
+        content: msg.content.length > 0 ? msg.content : null,
+        tool_calls: msg.toolCalls.map((call) => ({
+          id: call.id,
+          type: 'function',
+          function: {
+            name: call.name,
+            arguments: JSON.stringify(call.arguments),
+          },
+        })),
+      };
+    }
+
     if (!msg.attachments || msg.attachments.length === 0) {
       return { role: msg.role, content: msg.content };
     }
@@ -126,14 +207,24 @@ export class OpenAiProvider implements LlmProvider {
     }
 
     try {
+      const requestBody: {
+        model: string;
+        stream: true;
+        messages: OpenAiMessagePayload[];
+        tools?: OpenAiToolPayload[];
+      } = {
+        model: request.model,
+        stream: true,
+        messages: toOpenAiMessages(request.messages),
+      };
+      if (request.tools && request.tools.length > 0) {
+        requestBody.tools = toOpenAiTools(request.tools);
+      }
+
       const response = await this.fetchFn(`${baseUrl}/chat/completions`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          model: request.model,
-          stream: true,
-          messages: toOpenAiMessages(request.messages),
-        }),
+        body: JSON.stringify(requestBody),
         signal,
       });
 
@@ -149,6 +240,7 @@ export class OpenAiProvider implements LlmProvider {
       }
 
       let content = '';
+      const toolCallBuffers = new Map<number, { id: string; name: string; argumentsText: string }>();
       await parseSseStream(response.body, (data) => {
         let chunk: OpenAiStreamChunk;
         try {
@@ -161,13 +253,48 @@ export class OpenAiProvider implements LlmProvider {
           throw new LlmError('UNKNOWN', this.id, redactSecret(chunk.error.message, apiKey));
         }
 
-        const delta = chunk.choices?.[0]?.delta?.content;
+        const deltaObj = chunk.choices?.[0]?.delta;
+        const delta = deltaObj?.content;
         if (typeof delta === 'string' && delta.length > 0) {
           content += delta;
           onDelta(delta);
         }
+
+        for (const callDelta of deltaObj?.tool_calls ?? []) {
+          const index = typeof callDelta.index === 'number' ? callDelta.index : 0;
+          let entry = toolCallBuffers.get(index);
+          if (!entry) {
+            entry = { id: '', name: '', argumentsText: '' };
+            toolCallBuffers.set(index, entry);
+          }
+          if (typeof callDelta.id === 'string' && callDelta.id.length > 0) {
+            entry.id = callDelta.id;
+          }
+          if (
+            !entry.name &&
+            typeof callDelta.function?.name === 'string' &&
+            callDelta.function.name.length > 0
+          ) {
+            entry.name = callDelta.function.name;
+          }
+          if (typeof callDelta.function?.arguments === 'string') {
+            entry.argumentsText += callDelta.function.arguments;
+          }
+        }
       });
 
+      const toolCalls: ToolCall[] = Array.from(toolCallBuffers.entries())
+        .sort(([a], [b]) => a - b)
+        .filter(([, entry]) => entry.name.length > 0)
+        .map(([index, entry]) => ({
+          id: entry.id || `openai-call-${index}`,
+          name: entry.name,
+          arguments: parseJsonObject(entry.argumentsText),
+        }));
+
+      if (toolCalls.length > 0) {
+        return { content, model: request.model, toolCalls };
+      }
       return { content, model: request.model };
     } catch (err) {
       throw this.mapTransportError(err, signal, apiKey);

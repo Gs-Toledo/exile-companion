@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { LlmError, type LlmRequest } from '../../domain/llm';
+import { LlmError, type LlmRequest, type ToolDefinition } from '../../domain/llm';
 import { AnthropicProvider } from './anthropicProvider';
 import { GeminiProvider } from './geminiProvider';
 import { OllamaProvider } from './ollamaProvider';
@@ -497,5 +497,413 @@ describe('LLM provider adapters', () => {
     }
     expect(anthropicErrMsg).toContain('[REDACTED]');
     expect(anthropicErrMsg).not.toContain('sk-boundary');
+  });
+
+  const sampleTools: ToolDefinition[] = [
+    {
+      name: 'rag_search',
+      description: 'Search the local PoE 2 knowledge pack.',
+      parametersSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string' },
+          limit: { type: 'number' },
+        },
+        required: ['query'],
+      },
+    },
+    {
+      name: 'web_search',
+      description: 'Search official PoE 2 web sources.',
+      parametersSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string' },
+        },
+        required: ['query'],
+      },
+    },
+  ];
+
+  it('OpenAiProvider serializes tools, handles tool role messages, and accumulates streamed delta tool_calls into LlmResponse.toolCalls', async () => {
+    const fetchMock = vi.fn<FetchFn>().mockResolvedValueOnce(
+      makeStreamResponse([
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_rag","type":"function","function":{"name":"rag_search","arguments":"{\\"query\\":\\"Spi"}}]}}]}\n\n',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"rit\\"}"}}]}}]}\n\n',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_web","type":"function","function":{"name":"web_search","arguments":""}}]}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"Checking sources."}}]}\n\n',
+        'data: [DONE]\n\n',
+      ]),
+    );
+
+    const provider = new OpenAiProvider(
+      {
+        id: 'openai',
+        displayName: 'OpenAI',
+        defaultBaseUrl: 'https://api.openai.com/v1',
+        requiresApiKey: true,
+        secretId: 'openai',
+      },
+      fetchMock,
+    );
+
+    const deltas: string[] = [];
+    const response = await provider.streamChat(
+      {
+        model: 'gpt-4o-mini',
+        config: { apiKey: 'sk-test' },
+        tools: sampleTools,
+        messages: [
+          { role: 'system', content: 'PoE 2 only' },
+          { role: 'user', content: 'How does Spirit work?' },
+          {
+            role: 'assistant',
+            content: '',
+            toolCalls: [{ id: 'call_prev', name: 'rag_search', arguments: { query: 'Spirit' } }],
+          },
+          {
+            role: 'tool',
+            toolCallId: 'call_prev',
+            toolName: 'rag_search',
+            content: '{"chunks":[{"title":"Spirit"}]}',
+          },
+        ],
+      },
+      (delta) => deltas.push(delta),
+    );
+
+    expect(deltas).toEqual(['Checking sources.']);
+    expect(response).toEqual({
+      content: 'Checking sources.',
+      model: 'gpt-4o-mini',
+      toolCalls: [
+        { id: 'call_rag', name: 'rag_search', arguments: { query: 'Spirit' } },
+        { id: 'call_web', name: 'web_search', arguments: {} },
+      ],
+    });
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body.tools).toEqual([
+      {
+        type: 'function',
+        function: {
+          name: 'rag_search',
+          description: 'Search the local PoE 2 knowledge pack.',
+          parameters: sampleTools[0].parametersSchema,
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'web_search',
+          description: 'Search official PoE 2 web sources.',
+          parameters: sampleTools[1].parametersSchema,
+        },
+      },
+    ]);
+    expect(body.messages).toEqual([
+      { role: 'system', content: 'PoE 2 only' },
+      { role: 'user', content: 'How does Spirit work?' },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [
+          {
+            id: 'call_prev',
+            type: 'function',
+            function: {
+              name: 'rag_search',
+              arguments: JSON.stringify({ query: 'Spirit' }),
+            },
+          },
+        ],
+      },
+      {
+        role: 'tool',
+        tool_call_id: 'call_prev',
+        content: '{"chunks":[{"title":"Spirit"}]}',
+      },
+    ]);
+  });
+
+  it('GeminiProvider serializes functionDeclarations and parses streamed functionCall parts into LlmResponse.toolCalls', async () => {
+    const fetchMock = vi.fn<FetchFn>().mockResolvedValueOnce(
+      makeStreamResponse([
+        'data: {"candidates":[{"content":{"parts":[{"text":"Searching... "},{"functionCall":{"name":"rag_search","args":{"query":"Spirit"}}}]}}]}\n',
+        'data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"web_search","args":{"query":"poe2 0.2 spirit"}}}]}}]}\n',
+        'data: [DONE]\n',
+      ]),
+    );
+
+    const provider = new GeminiProvider(fetchMock);
+    const deltas: string[] = [];
+    const response = await provider.streamChat(
+      {
+        model: 'gemini-2.5-flash',
+        config: { apiKey: 'gem-key' },
+        tools: sampleTools,
+        messages: [
+          { role: 'system', content: 'PoE 2 only' },
+          { role: 'user', content: 'Spirit mechanics' },
+          {
+            role: 'assistant',
+            content: '',
+            toolCalls: [{ id: 'gemini-prev-0', name: 'rag_search', arguments: { query: 'Spirit' } }],
+          },
+          {
+            role: 'tool',
+            toolCallId: 'gemini-prev-0',
+            toolName: 'rag_search',
+            content: '{"chunks":[]}',
+          },
+        ],
+      },
+      (delta) => deltas.push(delta),
+    );
+
+    expect(deltas).toEqual(['Searching... ']);
+    expect(response).toEqual({
+      content: 'Searching... ',
+      model: 'gemini-2.5-flash',
+      toolCalls: [
+        { id: 'gemini-call-0', name: 'rag_search', arguments: { query: 'Spirit' } },
+        { id: 'gemini-call-1', name: 'web_search', arguments: { query: 'poe2 0.2 spirit' } },
+      ],
+    });
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body).toEqual({
+      systemInstruction: { parts: [{ text: 'PoE 2 only' }] },
+      tools: [
+        {
+          functionDeclarations: [
+            {
+              name: 'rag_search',
+              description: 'Search the local PoE 2 knowledge pack.',
+              parameters: sampleTools[0].parametersSchema,
+            },
+            {
+              name: 'web_search',
+              description: 'Search official PoE 2 web sources.',
+              parameters: sampleTools[1].parametersSchema,
+            },
+          ],
+        },
+      ],
+      contents: [
+        { role: 'user', parts: [{ text: 'Spirit mechanics' }] },
+        {
+          role: 'model',
+          parts: [{ functionCall: { name: 'rag_search', args: { query: 'Spirit' } } }],
+        },
+        {
+          role: 'user',
+          parts: [
+            {
+              functionResponse: {
+                name: 'rag_search',
+                response: { result: '{"chunks":[]}' },
+              },
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('AnthropicProvider serializes tools and accumulates input_json_delta tool_use blocks into LlmResponse.toolCalls', async () => {
+    const fetchMock = vi.fn<FetchFn>().mockResolvedValueOnce(
+      makeStreamResponse([
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Looking it up."}}\n\n',
+        'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+        'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"rag_search","input":{}}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"query\\":\\"Spi"}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"rit\\",\\"limit\\":3}"}}\n\n',
+        'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
+        'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+      ]),
+    );
+
+    const provider = new AnthropicProvider(fetchMock);
+    const deltas: string[] = [];
+    const response = await provider.streamChat(
+      {
+        model: 'claude-sonnet-4-20250514',
+        config: { apiKey: 'ant-key' },
+        tools: sampleTools,
+        messages: [
+          { role: 'system', content: 'PoE 2 only' },
+          { role: 'user', content: 'Explain Spirit' },
+          {
+            role: 'assistant',
+            content: 'Let me check.',
+            toolCalls: [{ id: 'toolu_prev', name: 'rag_search', arguments: { query: 'Spirit' } }],
+          },
+          {
+            role: 'tool',
+            toolCallId: 'toolu_prev',
+            toolName: 'rag_search',
+            content: '{"chunks":[{"title":"Spirit"}]}',
+          },
+        ],
+      },
+      (delta) => deltas.push(delta),
+    );
+
+    expect(deltas).toEqual(['Looking it up.']);
+    expect(response).toEqual({
+      content: 'Looking it up.',
+      model: 'claude-sonnet-4-20250514',
+      toolCalls: [
+        { id: 'toolu_1', name: 'rag_search', arguments: { query: 'Spirit', limit: 3 } },
+      ],
+    });
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body).toEqual({
+      model: 'claude-sonnet-4-20250514',
+      max_tokens: 4096,
+      stream: true,
+      system: 'PoE 2 only',
+      tools: [
+        {
+          name: 'rag_search',
+          description: 'Search the local PoE 2 knowledge pack.',
+          input_schema: sampleTools[0].parametersSchema,
+        },
+        {
+          name: 'web_search',
+          description: 'Search official PoE 2 web sources.',
+          input_schema: sampleTools[1].parametersSchema,
+        },
+      ],
+      messages: [
+        { role: 'user', content: 'Explain Spirit' },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'text', text: 'Let me check.' },
+            {
+              type: 'tool_use',
+              id: 'toolu_prev',
+              name: 'rag_search',
+              input: { query: 'Spirit' },
+            },
+          ],
+        },
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'toolu_prev',
+              content: '{"chunks":[{"title":"Spirit"}]}',
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('OllamaProvider serializes tools, parses message.tool_calls, and distinguishes supportsTools for small vs capable models', async () => {
+    const fetchMock = vi.fn<FetchFn>().mockResolvedValueOnce(
+      makeStreamResponse([
+        '{"message":{"content":"","tool_calls":[{"function":{"name":"rag_search","arguments":{"query":"Spirit"}}}]},"done":false}\n',
+        '{"message":{"content":"Done."},"done":true}',
+      ]),
+    );
+
+    const provider = new OllamaProvider(fetchMock);
+
+    // Tiny / legacy models -> supportsTools: false
+    expect(provider.getCapabilities('llama3.2:1b')).toMatchObject({
+      supportsTools: false,
+      contextWindow: 8192,
+    });
+    expect(provider.getCapabilities('phi3:mini').supportsTools).toBe(false);
+    expect(provider.getCapabilities('gemma2:2b').supportsTools).toBe(false);
+    expect(provider.getCapabilities('tinyllama').supportsTools).toBe(false);
+    expect(provider.getCapabilities('moondream:latest').supportsTools).toBe(false);
+    expect(provider.getCapabilities('llava:13b').supportsTools).toBe(false);
+
+    // Capable models -> supportsTools: true
+    expect(provider.getCapabilities('qwen2.5:7b')).toMatchObject({
+      supportsTools: true,
+      contextWindow: 8192,
+    });
+    expect(provider.getCapabilities('qwen2.5vl:7b').supportsTools).toBe(true);
+    expect(provider.getCapabilities('qwen3:8b').supportsTools).toBe(true);
+    expect(provider.getCapabilities('llama3.1:8b').supportsTools).toBe(true);
+    expect(provider.getCapabilities('llama3.2:3b').supportsTools).toBe(true);
+    expect(provider.getCapabilities('mistral:7b').supportsTools).toBe(true);
+    expect(provider.getCapabilities('command-r:35b').supportsTools).toBe(true);
+    expect(provider.getCapabilities('deepseek-r1:8b').supportsTools).toBe(true);
+
+    const deltas: string[] = [];
+    const response = await provider.streamChat(
+      {
+        model: 'qwen2.5:7b',
+        config: { baseUrl: 'http://127.0.0.1:11434' },
+        tools: sampleTools,
+        messages: [
+          { role: 'user', content: 'Spirit reservation?' },
+          {
+            role: 'assistant',
+            content: '',
+            toolCalls: [{ id: 'ollama-prev-0', name: 'rag_search', arguments: { query: 'Spirit' } }],
+          },
+          {
+            role: 'tool',
+            toolCallId: 'ollama-prev-0',
+            toolName: 'rag_search',
+            content: '{"chunks":[]}',
+          },
+        ],
+      },
+      (delta) => deltas.push(delta),
+    );
+
+    expect(deltas).toEqual(['Done.']);
+    expect(response).toEqual({
+      content: 'Done.',
+      model: 'qwen2.5:7b',
+      toolCalls: [
+        { id: 'ollama-call-0', name: 'rag_search', arguments: { query: 'Spirit' } },
+      ],
+    });
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body).toEqual({
+      model: 'qwen2.5:7b',
+      stream: true,
+      tools: [
+        {
+          type: 'function',
+          function: {
+            name: 'rag_search',
+            description: 'Search the local PoE 2 knowledge pack.',
+            parameters: sampleTools[0].parametersSchema,
+          },
+        },
+        {
+          type: 'function',
+          function: {
+            name: 'web_search',
+            description: 'Search official PoE 2 web sources.',
+            parameters: sampleTools[1].parametersSchema,
+          },
+        },
+      ],
+      messages: [
+        { role: 'user', content: 'Spirit reservation?' },
+        {
+          role: 'assistant',
+          content: '',
+          tool_calls: [{ function: { name: 'rag_search', arguments: { query: 'Spirit' } } }],
+        },
+        { role: 'tool', content: '{"chunks":[]}', tool_name: 'rag_search' },
+      ],
+    });
   });
 });

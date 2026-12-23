@@ -1,11 +1,19 @@
 import type { ConversationSummary, NewMessage, StoredMessage } from './chat';
 import type { ProviderSecretId } from './llm';
 import type {
+  EntityLookupResult,
+  KnowledgeSearchQuery,
+  KnowledgeSearchResult,
+  PackStatus,
+  PackUpdateInfo,
+} from './rag';
+import type {
   AppSettings,
   DockSide,
   HotkeyRegistrationReport,
   WindowMode,
 } from './settings';
+import type { WebSearchResponse } from './webSearch';
 
 export interface CaptureRect {
   x: number;
@@ -68,4 +76,16 @@ export interface WindowPort {
     screenshotHotkey: string,
   ): Promise<HotkeyRegistrationReport>;
   getHotkeyReport(): Promise<HotkeyRegistrationReport>;
+}
+
+export interface RagPort {
+  search(query: KnowledgeSearchQuery): Promise<KnowledgeSearchResult>;
+  lookupEntity(name: string, limit?: number): Promise<EntityLookupResult>;
+  getPackStatus(): Promise<PackStatus>;
+  checkUpdate(): Promise<PackUpdateInfo>;
+  installUpdate(): Promise<PackStatus>;
+}
+
+export interface WebSearchPort {
+  search(query: string, maxResults?: number): Promise<WebSearchResponse>;
 }

@@ -45,10 +45,25 @@ export class LlmError extends Error {
   }
 }
 
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  parametersSchema: Record<string, unknown>;
+}
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
 export interface LlmMessage {
-  role: 'system' | 'user' | 'assistant';
+  role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
   attachments?: ImageAttachment[];
+  toolCallId?: string;
+  toolName?: string;
+  toolCalls?: ToolCall[];
 }
 
 export interface ProviderRuntimeConfig {
@@ -60,11 +75,13 @@ export interface LlmRequest {
   model: string;
   messages: LlmMessage[];
   config: ProviderRuntimeConfig;
+  tools?: ToolDefinition[];
 }
 
 export interface LlmResponse {
   content: string;
   model: string;
+  toolCalls?: ToolCall[];
 }
 
 export interface LlmProvider {

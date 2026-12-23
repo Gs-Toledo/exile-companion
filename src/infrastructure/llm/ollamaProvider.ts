@@ -6,11 +6,14 @@ import {
   type LlmResponse,
   type ProviderCapabilities,
   type ProviderRuntimeConfig,
+  type ToolCall,
+  type ToolDefinition,
 } from '../../domain/llm';
 import type { FetchFn } from './providerRegistry';
 import { parseNdjsonStream } from './sseParser';
 
 const DEFAULT_OLLAMA_BASE_URL = 'http://127.0.0.1:11434';
+const DEFAULT_OLLAMA_CONTEXT_WINDOW = 8192;
 
 const VISION_MODEL_PATTERNS: readonly RegExp[] = [
   /(?:^|[^a-z])vl(?:$|[^a-z])/,
@@ -24,15 +27,64 @@ const VISION_MODEL_PATTERNS: readonly RegExp[] = [
   /mistral-small3\.1/,
 ];
 
+// Heuristic tool-calling support for local Ollama models:
+// Checked in order so tiny/legacy/vision-only models are always marked false
+// even if a family prefix overlaps (e.g., llama3.2:1b vs llama3.2:3b).
+const NON_TOOL_MODEL_PATTERNS: readonly RegExp[] = [
+  /llama3\.2:1b/,
+  /phi3/,
+  /gemma2:2b/,
+  /tinyllama/,
+  /moondream/,
+  /llava/,
+];
+
+const TOOL_CAPABLE_MODEL_PATTERNS: readonly RegExp[] = [
+  /qwen2\.5/,
+  /qwen3/,
+  /llama3\.1/,
+  /llama3\.2:3b/,
+  /mistral/,
+  /command-r/,
+  /deepseek-r1/,
+];
+
+interface OllamaToolPayload {
+  type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
+interface OllamaToolCallPayload {
+  function: {
+    name: string;
+    arguments: Record<string, unknown>;
+  };
+}
+
 interface OllamaMessagePayload {
   role: LlmMessage['role'];
   content: string;
   images?: string[];
+  tool_calls?: OllamaToolCallPayload[];
+  tool_name?: string;
+}
+
+interface OllamaStreamToolCall {
+  id?: string;
+  function?: {
+    name?: string;
+    arguments?: unknown;
+  };
 }
 
 interface OllamaChatChunk {
   message?: {
     content?: string;
+    tool_calls?: OllamaStreamToolCall[];
   };
   error?: string;
 }
@@ -45,12 +97,54 @@ function normalizeBaseUrl(baseUrl?: string): string {
   return (baseUrl?.trim() || DEFAULT_OLLAMA_BASE_URL).replace(/\/+$/, '');
 }
 
+function parseToolArguments(raw: unknown): Record<string, unknown> {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return {};
+    }
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {};
+}
+
+function toOllamaTools(tools: ToolDefinition[]): OllamaToolPayload[] {
+  return tools.map((tool) => ({
+    type: 'function',
+    function: {
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parametersSchema,
+    },
+  }));
+}
+
 function toOllamaMessages(messages: LlmMessage[]): OllamaMessagePayload[] {
   return messages.map((msg) => {
     const payload: OllamaMessagePayload = {
       role: msg.role,
       content: msg.content,
     };
+    if (msg.role === 'tool' && msg.toolName) {
+      payload.tool_name = msg.toolName;
+    }
+    if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
+      payload.tool_calls = msg.toolCalls.map((call) => ({
+        function: {
+          name: call.name,
+          arguments: call.arguments,
+        },
+      }));
+    }
     if (msg.attachments && msg.attachments.length > 0) {
       payload.images = msg.attachments.map((attachment) => attachment.dataBase64);
     }
@@ -113,10 +207,14 @@ export class OllamaProvider implements LlmProvider {
   getCapabilities(model: string): ProviderCapabilities {
     const normalized = model.toLowerCase();
     const supportsVision = VISION_MODEL_PATTERNS.some((pattern) => pattern.test(normalized));
+    const isExcludedFromTools = NON_TOOL_MODEL_PATTERNS.some((pattern) => pattern.test(normalized));
+    const supportsTools =
+      !isExcludedFromTools && TOOL_CAPABLE_MODEL_PATTERNS.some((pattern) => pattern.test(normalized));
     return {
       supportsVision,
-      supportsTools: false,
+      supportsTools,
       supportsNativeWebSearch: false,
+      contextWindow: DEFAULT_OLLAMA_CONTEXT_WINDOW,
     };
   }
 
@@ -127,14 +225,24 @@ export class OllamaProvider implements LlmProvider {
   ): Promise<LlmResponse> {
     const url = `${normalizeBaseUrl(request.config.baseUrl)}/api/chat`;
     try {
+      const requestBody: {
+        model: string;
+        stream: true;
+        messages: OllamaMessagePayload[];
+        tools?: OllamaToolPayload[];
+      } = {
+        model: request.model,
+        stream: true,
+        messages: toOllamaMessages(request.messages),
+      };
+      if (request.tools && request.tools.length > 0) {
+        requestBody.tools = toOllamaTools(request.tools);
+      }
+
       const response = await this.fetchFn(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: request.model,
-          stream: true,
-          messages: toOllamaMessages(request.messages),
-        }),
+        body: JSON.stringify(requestBody),
         signal,
       });
 
@@ -146,6 +254,7 @@ export class OllamaProvider implements LlmProvider {
       }
 
       let content = '';
+      const toolCalls: ToolCall[] = [];
       await parseNdjsonStream(response.body, (line) => {
         let chunk: OllamaChatChunk;
         try {
@@ -163,8 +272,22 @@ export class OllamaProvider implements LlmProvider {
           content += delta;
           onDelta(delta);
         }
+
+        for (const call of chunk.message?.tool_calls ?? []) {
+          const name = call.function?.name;
+          if (typeof name === 'string' && name.length > 0) {
+            toolCalls.push({
+              id: call.id || `ollama-call-${toolCalls.length}`,
+              name,
+              arguments: parseToolArguments(call.function?.arguments),
+            });
+          }
+        }
       });
 
+      if (toolCalls.length > 0) {
+        return { content, model: request.model, toolCalls };
+      }
       return { content, model: request.model };
     } catch (err) {
       throw mapTransportError(err, signal);

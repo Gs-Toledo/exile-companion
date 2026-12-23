@@ -5,6 +5,8 @@ import {
   type LlmRequest,
   type LlmResponse,
   type ProviderCapabilities,
+  type ToolCall,
+  type ToolDefinition,
 } from '../../domain/llm';
 import type { FetchFn } from './providerRegistry';
 import { parseSseStream } from './sseParser';
@@ -13,7 +15,15 @@ const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1bet
 
 type GeminiPart =
   | { text: string }
-  | { inline_data: { mime_type: string; data: string } };
+  | { inline_data: { mime_type: string; data: string } }
+  | { functionCall: { name: string; args: Record<string, unknown> } }
+  | { functionResponse: { name: string; response: { result: string } } };
+
+interface GeminiFunctionDeclaration {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
 
 interface GeminiContent {
   role: 'user' | 'model';
@@ -23,12 +33,20 @@ interface GeminiContent {
 interface GeminiRequestBody {
   contents: GeminiContent[];
   systemInstruction?: { parts: Array<{ text: string }> };
+  tools?: Array<{ functionDeclarations: GeminiFunctionDeclaration[] }>;
 }
 
 interface GeminiStreamChunk {
   candidates?: Array<{
     content?: {
-      parts?: Array<{ text?: string }>;
+      parts?: Array<{
+        text?: string;
+        functionCall?: {
+          id?: string;
+          name?: string;
+          args?: unknown;
+        };
+      }>;
     };
   }>;
   error?: {
@@ -36,7 +54,13 @@ interface GeminiStreamChunk {
   };
 }
 
-function buildGeminiBody(messages: LlmMessage[]): GeminiRequestBody {
+function toRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function buildGeminiBody(messages: LlmMessage[], tools?: ToolDefinition[]): GeminiRequestBody {
   const systemParts: string[] = [];
   const contents: GeminiContent[] = [];
 
@@ -46,6 +70,38 @@ function buildGeminiBody(messages: LlmMessage[]): GeminiRequestBody {
       if (trimmed) {
         systemParts.push(trimmed);
       }
+      continue;
+    }
+
+    if (msg.role === 'tool') {
+      contents.push({
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              name: msg.toolName ?? '',
+              response: { result: msg.content },
+            },
+          },
+        ],
+      });
+      continue;
+    }
+
+    if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
+      const parts: GeminiPart[] = [];
+      if (msg.content.length > 0) {
+        parts.push({ text: msg.content });
+      }
+      for (const call of msg.toolCalls) {
+        parts.push({
+          functionCall: {
+            name: call.name,
+            args: call.arguments,
+          },
+        });
+      }
+      contents.push({ role: 'model', parts });
       continue;
     }
 
@@ -71,6 +127,17 @@ function buildGeminiBody(messages: LlmMessage[]): GeminiRequestBody {
   const body: GeminiRequestBody = { contents };
   if (systemParts.length > 0) {
     body.systemInstruction = { parts: [{ text: systemParts.join('\n\n') }] };
+  }
+  if (tools && tools.length > 0) {
+    body.tools = [
+      {
+        functionDeclarations: tools.map((tool) => ({
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.parametersSchema,
+        })),
+      },
+    ];
   }
   return body;
 }
@@ -122,7 +189,7 @@ export class GeminiProvider implements LlmProvider {
           'Content-Type': 'application/json',
           'x-goog-api-key': apiKey,
         },
-        body: JSON.stringify(buildGeminiBody(request.messages)),
+        body: JSON.stringify(buildGeminiBody(request.messages, request.tools)),
         signal,
       });
 
@@ -156,6 +223,7 @@ export class GeminiProvider implements LlmProvider {
       }
 
       let content = '';
+      const toolCalls: ToolCall[] = [];
       await parseSseStream(response.body, (data) => {
         let chunk: GeminiStreamChunk;
         try {
@@ -174,9 +242,23 @@ export class GeminiProvider implements LlmProvider {
             content += part.text;
             onDelta(part.text);
           }
+          if (
+            part.functionCall &&
+            typeof part.functionCall.name === 'string' &&
+            part.functionCall.name.length > 0
+          ) {
+            toolCalls.push({
+              id: part.functionCall.id || `gemini-call-${toolCalls.length}`,
+              name: part.functionCall.name,
+              arguments: toRecord(part.functionCall.args),
+            });
+          }
         }
       });
 
+      if (toolCalls.length > 0) {
+        return { content, model: request.model, toolCalls };
+      }
       return { content, model: request.model };
     } catch (err) {
       if (err instanceof LlmError) {

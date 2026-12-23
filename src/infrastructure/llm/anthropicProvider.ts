@@ -5,6 +5,8 @@ import {
   type LlmRequest,
   type LlmResponse,
   type ProviderCapabilities,
+  type ToolCall,
+  type ToolDefinition,
 } from '../../domain/llm';
 import type { FetchFn } from './providerRegistry';
 import { parseSseStream } from './sseParser';
@@ -22,7 +24,15 @@ type AnthropicContentBlock =
         media_type: string;
         data: string;
       };
-    };
+    }
+  | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
+  | { type: 'tool_result'; tool_use_id: string; content: string };
+
+interface AnthropicToolPayload {
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+}
 
 interface AnthropicMessagePayload {
   role: 'user' | 'assistant';
@@ -34,21 +44,52 @@ interface AnthropicRequestBody {
   max_tokens: number;
   stream: true;
   system?: string;
+  tools?: AnthropicToolPayload[];
   messages: AnthropicMessagePayload[];
 }
 
 interface AnthropicStreamEvent {
   type?: string;
+  index?: number;
+  content_block?: {
+    type?: string;
+    id?: string;
+    name?: string;
+    input?: unknown;
+  };
   delta?: {
     type?: string;
     text?: string;
+    partial_json?: string;
   };
   error?: {
     message?: string;
   };
 }
 
-function buildAnthropicBody(model: string, messages: LlmMessage[]): AnthropicRequestBody {
+function toRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function parseJsonObject(raw: string): Record<string, unknown> {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return {};
+  }
+  try {
+    return toRecord(JSON.parse(trimmed));
+  } catch {
+    return {};
+  }
+}
+
+function buildAnthropicBody(
+  model: string,
+  messages: LlmMessage[],
+  tools?: ToolDefinition[],
+): AnthropicRequestBody {
   const systemParts: string[] = [];
   const mappedMessages: AnthropicMessagePayload[] = [];
 
@@ -58,6 +99,37 @@ function buildAnthropicBody(model: string, messages: LlmMessage[]): AnthropicReq
       if (trimmed) {
         systemParts.push(trimmed);
       }
+      continue;
+    }
+
+    if (msg.role === 'tool') {
+      mappedMessages.push({
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: msg.toolCallId ?? '',
+            content: msg.content,
+          },
+        ],
+      });
+      continue;
+    }
+
+    if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
+      const blocks: AnthropicContentBlock[] = [];
+      if (msg.content.length > 0) {
+        blocks.push({ type: 'text', text: msg.content });
+      }
+      for (const call of msg.toolCalls) {
+        blocks.push({
+          type: 'tool_use',
+          id: call.id,
+          name: call.name,
+          input: call.arguments,
+        });
+      }
+      mappedMessages.push({ role: 'assistant', content: blocks });
       continue;
     }
 
@@ -91,6 +163,13 @@ function buildAnthropicBody(model: string, messages: LlmMessage[]): AnthropicReq
   };
   if (systemParts.length > 0) {
     body.system = systemParts.join('\n\n');
+  }
+  if (tools && tools.length > 0) {
+    body.tools = tools.map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      input_schema: tool.parametersSchema,
+    }));
   }
   return body;
 }
@@ -146,7 +225,7 @@ export class AnthropicProvider implements LlmProvider {
           'anthropic-version': ANTHROPIC_VERSION,
           'anthropic-dangerous-direct-browser-access': 'true',
         },
-        body: JSON.stringify(buildAnthropicBody(request.model, request.messages)),
+        body: JSON.stringify(buildAnthropicBody(request.model, request.messages, request.tools)),
         signal,
       });
 
@@ -180,6 +259,10 @@ export class AnthropicProvider implements LlmProvider {
       }
 
       let content = '';
+      const toolBlocks = new Map<
+        number,
+        { id: string; name: string; initialInput: Record<string, unknown>; jsonText: string }
+      >();
       await parseSseStream(response.body, (data) => {
         let event: AnthropicStreamEvent;
         try {
@@ -193,6 +276,22 @@ export class AnthropicProvider implements LlmProvider {
         }
 
         if (
+          event.type === 'content_block_start' &&
+          event.content_block?.type === 'tool_use' &&
+          typeof event.content_block.name === 'string' &&
+          event.content_block.name.length > 0
+        ) {
+          const index = typeof event.index === 'number' ? event.index : toolBlocks.size;
+          toolBlocks.set(index, {
+            id: event.content_block.id || `anthropic-call-${index}`,
+            name: event.content_block.name,
+            initialInput: toRecord(event.content_block.input),
+            jsonText: '',
+          });
+          return;
+        }
+
+        if (
           event.type === 'content_block_delta' &&
           event.delta?.type === 'text_delta' &&
           typeof event.delta.text === 'string' &&
@@ -200,9 +299,36 @@ export class AnthropicProvider implements LlmProvider {
         ) {
           content += event.delta.text;
           onDelta(event.delta.text);
+          return;
+        }
+
+        if (
+          event.type === 'content_block_delta' &&
+          event.delta?.type === 'input_json_delta' &&
+          typeof event.delta.partial_json === 'string'
+        ) {
+          const index = typeof event.index === 'number' ? event.index : 0;
+          const block = toolBlocks.get(index);
+          if (block) {
+            block.jsonText += event.delta.partial_json;
+          }
         }
       });
 
+      const toolCalls: ToolCall[] = Array.from(toolBlocks.entries())
+        .sort(([a], [b]) => a - b)
+        .map(([, block]) => ({
+          id: block.id,
+          name: block.name,
+          arguments:
+            block.jsonText.trim().length > 0
+              ? parseJsonObject(block.jsonText)
+              : block.initialInput,
+        }));
+
+      if (toolCalls.length > 0) {
+        return { content, model: request.model, toolCalls };
+      }
       return { content, model: request.model };
     } catch (err) {
       if (err instanceof LlmError) {
