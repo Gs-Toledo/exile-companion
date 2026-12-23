@@ -38,80 +38,77 @@ impl SqliteKnowledgeStore {
     fn lock_conn(&self) -> Result<MutexGuard<'_, Option<Connection>>, RagError> {
         self.conn.lock().map_err(|_| RagError::LockPoisoned)
     }
+}
 
-    fn try_hybrid_search(
-        &self,
-        conn: &Connection,
-        meta: &PackMetadata,
-        req: &KnowledgeSearchQuery,
-        category: Option<&str>,
-        fts_hits: &[KnowledgeChunk],
-        candidate_limit: usize,
-    ) -> Result<Result<Vec<KnowledgeChunk>, String>, RagError> {
-        let expected_model = self.embedder.model_id();
-        let expected_dim = self.embedder.dimensions();
-
-        if meta.embedding_model.as_deref() != Some(expected_model) {
-            return Ok(Err(format!(
-                "Pack embedding model {:?} does not match active embedder {expected_model:?}",
-                meta.embedding_model
-            )));
-        }
-        if meta.embedding_dim != Some(expected_dim) {
-            return Ok(Err(format!(
-                "Pack embedding dimension {:?} does not match active embedder {expected_dim}",
-                meta.embedding_dim
-            )));
-        }
-
-        let query_vec = match self.embedder.embed_query(&req.query) {
-            Ok(vec) => vec,
-            Err(err) => return Ok(Err(format!("Query embedding failed: {err}"))),
-        };
-        if query_vec.len() != expected_dim {
-            return Ok(Err(format!(
-                "Query embedder returned dimension {}, expected {expected_dim}",
-                query_vec.len()
-            )));
-        }
-
-        let vec_ids = match search_vectors(conn, &query_vec, expected_dim, category, candidate_limit)?
-        {
-            Ok(ids) => ids,
-            Err(reason) => return Ok(Err(reason)),
-        };
-
-        let fts_ids: Vec<String> = fts_hits.iter().map(|chunk| chunk.id.clone()).collect();
-        let mut fused = fuse_rrf(&fts_ids, &vec_ids, DEFAULT_RRF_K);
-        fused.truncate(req.limit);
-
-        let mut by_id: HashMap<String, KnowledgeChunk> = fts_hits
-            .iter()
-            .cloned()
-            .map(|chunk| (chunk.id.clone(), chunk))
-            .collect();
-        let missing_ids: Vec<String> = fused
-            .iter()
-            .map(|(id, _)| id)
-            .filter(|id| !by_id.contains_key(*id))
-            .cloned()
-            .collect();
-        if !missing_ids.is_empty() {
-            for (id, chunk) in fetch_chunks_by_ids(conn, &missing_ids)? {
-                by_id.insert(id, chunk);
-            }
-        }
-
-        let mut chunks = Vec::with_capacity(fused.len());
-        for (id, score) in fused {
-            if let Some(mut chunk) = by_id.remove(&id) {
-                chunk.score = score;
-                chunks.push(chunk);
-            }
-        }
-
-        Ok(Ok(chunks))
+fn validate_embedder_metadata(
+    meta: &PackMetadata,
+    expected_model: &str,
+    expected_dim: usize,
+) -> Result<(), String> {
+    if meta.embedding_model.as_deref() != Some(expected_model) {
+        return Err(format!(
+            "Pack embedding model {:?} does not match active embedder {expected_model:?}",
+            meta.embedding_model
+        ));
     }
+    if meta.embedding_dim != Some(expected_dim) {
+        return Err(format!(
+            "Pack embedding dimension {:?} does not match active embedder {expected_dim}",
+            meta.embedding_dim
+        ));
+    }
+    Ok(())
+}
+
+fn fts_fallback(
+    mut fts_hits: Vec<KnowledgeChunk>,
+    limit: usize,
+    pack_patch: Option<String>,
+    reason: String,
+) -> KnowledgeSearchResult {
+    fts_hits.truncate(limit);
+    KnowledgeSearchResult {
+        chunks: fts_hits,
+        mode: SearchMode::FtsFallback,
+        pack_patch,
+        fallback_reason: Some(reason),
+    }
+}
+
+fn fuse_and_hydrate(
+    conn: &Connection,
+    fts_hits: Vec<KnowledgeChunk>,
+    vec_ids: &[String],
+    limit: usize,
+) -> Result<Vec<KnowledgeChunk>, RagError> {
+    let fts_ids: Vec<String> = fts_hits.iter().map(|chunk| chunk.id.clone()).collect();
+    let mut fused = fuse_rrf(&fts_ids, vec_ids, DEFAULT_RRF_K);
+    fused.truncate(limit);
+
+    let mut by_id: HashMap<String, KnowledgeChunk> = fts_hits
+        .into_iter()
+        .map(|chunk| (chunk.id.clone(), chunk))
+        .collect();
+    let missing_ids: Vec<String> = fused
+        .iter()
+        .map(|(id, _)| id)
+        .filter(|id| !by_id.contains_key(*id))
+        .cloned()
+        .collect();
+    if !missing_ids.is_empty() {
+        for (id, chunk) in fetch_chunks_by_ids(conn, &missing_ids)? {
+            by_id.insert(id, chunk);
+        }
+    }
+
+    let mut chunks = Vec::with_capacity(fused.len());
+    for (id, score) in fused {
+        if let Some(mut chunk) = by_id.remove(&id) {
+            chunk.score = score;
+            chunks.push(chunk);
+        }
+    }
+    Ok(chunks)
 }
 
 fn open_read_only(db_path: &Path) -> Result<Option<Connection>, RagError> {
@@ -316,42 +313,49 @@ fn parse_json_value(raw: &str, field: &str) -> Result<serde_json::Value, RagErro
 
 impl KnowledgeStore for SqliteKnowledgeStore {
     fn search(&self, req: &KnowledgeSearchQuery) -> Result<KnowledgeSearchResult, RagError> {
-        let guard = self.lock_conn()?;
-        let Some(conn) = guard.as_ref() else {
-            return Ok(KnowledgeSearchResult {
-                chunks: Vec::new(),
-                mode: SearchMode::FtsOnly,
-                pack_patch: None,
-                fallback_reason: None,
-            });
-        };
-
-        let meta = read_metadata(conn)?;
-        if req.limit == 0 {
-            return Ok(KnowledgeSearchResult {
-                chunks: Vec::new(),
-                mode: SearchMode::FtsOnly,
-                pack_patch: meta.patch_version,
-                fallback_reason: None,
-            });
-        }
-
-        let Some(match_expr) = sanitize_fts5_query(&req.query) else {
-            return Ok(KnowledgeSearchResult {
-                chunks: Vec::new(),
-                mode: SearchMode::FtsOnly,
-                pack_patch: meta.patch_version,
-                fallback_reason: None,
-            });
-        };
-
         let category = req
             .category
             .as_deref()
             .map(str::trim)
             .filter(|cat| !cat.is_empty());
         let candidate_limit = req.limit.saturating_mul(4).max(20);
-        let mut fts_hits = query_fts(conn, &match_expr, category, candidate_limit)?;
+        let expected_model = self.embedder.model_id();
+        let expected_dim = self.embedder.dimensions();
+
+        // Phase 1: read metadata and FTS candidates, then drop the SQLite lock before embedding.
+        let (meta, mut fts_hits) = {
+            let guard = self.lock_conn()?;
+            let Some(conn) = guard.as_ref() else {
+                return Ok(KnowledgeSearchResult {
+                    chunks: Vec::new(),
+                    mode: SearchMode::FtsOnly,
+                    pack_patch: None,
+                    fallback_reason: None,
+                });
+            };
+
+            let meta = read_metadata(conn)?;
+            if req.limit == 0 {
+                return Ok(KnowledgeSearchResult {
+                    chunks: Vec::new(),
+                    mode: SearchMode::FtsOnly,
+                    pack_patch: meta.patch_version,
+                    fallback_reason: None,
+                });
+            }
+
+            let Some(match_expr) = sanitize_fts5_query(&req.query) else {
+                return Ok(KnowledgeSearchResult {
+                    chunks: Vec::new(),
+                    mode: SearchMode::FtsOnly,
+                    pack_patch: meta.patch_version,
+                    fallback_reason: None,
+                });
+            };
+
+            let fts_hits = query_fts(conn, &match_expr, category, candidate_limit)?;
+            (meta, fts_hits)
+        };
 
         if !req.use_vectors {
             fts_hits.truncate(req.limit);
@@ -363,23 +367,86 @@ impl KnowledgeStore for SqliteKnowledgeStore {
             });
         }
 
-        match self.try_hybrid_search(conn, &meta, req, category, &fts_hits, candidate_limit)? {
-            Ok(chunks) => Ok(KnowledgeSearchResult {
-                chunks,
-                mode: SearchMode::HybridRrf,
-                pack_patch: meta.patch_version,
-                fallback_reason: None,
-            }),
-            Err(reason) => {
-                fts_hits.truncate(req.limit);
-                Ok(KnowledgeSearchResult {
-                    chunks: fts_hits,
-                    mode: SearchMode::FtsFallback,
-                    pack_patch: meta.patch_version,
-                    fallback_reason: Some(reason),
-                })
-            }
+        if let Err(reason) = validate_embedder_metadata(&meta, expected_model, expected_dim) {
+            return Ok(fts_fallback(fts_hits, req.limit, meta.patch_version, reason));
         }
+
+        // Phase 2: run query embedding without holding self.conn so reads and reloads stay unblocked.
+        let query_vec = match self.embedder.embed_query(&req.query) {
+            Ok(vec) => vec,
+            Err(err) => {
+                return Ok(fts_fallback(
+                    fts_hits,
+                    req.limit,
+                    meta.patch_version,
+                    format!("Query embedding failed: {err}"),
+                ));
+            }
+        };
+        if query_vec.len() != expected_dim {
+            return Ok(fts_fallback(
+                fts_hits,
+                req.limit,
+                meta.patch_version,
+                format!(
+                    "Query embedder returned dimension {}, expected {expected_dim}",
+                    query_vec.len()
+                ),
+            ));
+        }
+
+        // Phase 3: re-acquire self.conn and re-validate pack state before vector search and fusion.
+        let guard = self.lock_conn()?;
+        let Some(conn) = guard.as_ref() else {
+            return Ok(fts_fallback(
+                fts_hits,
+                req.limit,
+                meta.patch_version,
+                "Knowledge pack was closed during query embedding".to_string(),
+            ));
+        };
+
+        let current_meta = read_metadata(conn)?;
+        if let Err(reason) = validate_embedder_metadata(&current_meta, expected_model, expected_dim)
+        {
+            return Ok(fts_fallback(
+                fts_hits,
+                req.limit,
+                current_meta.patch_version,
+                reason,
+            ));
+        }
+        if current_meta.pack_version != meta.pack_version
+            || current_meta.patch_version != meta.patch_version
+        {
+            return Ok(fts_fallback(
+                fts_hits,
+                req.limit,
+                current_meta.patch_version,
+                "Knowledge pack was reloaded during query embedding".to_string(),
+            ));
+        }
+
+        let vec_ids =
+            match search_vectors(conn, &query_vec, expected_dim, category, candidate_limit)? {
+                Ok(ids) => ids,
+                Err(reason) => {
+                    return Ok(fts_fallback(
+                        fts_hits,
+                        req.limit,
+                        current_meta.patch_version,
+                        reason,
+                    ));
+                }
+            };
+
+        let chunks = fuse_and_hydrate(conn, fts_hits, &vec_ids, req.limit)?;
+        Ok(KnowledgeSearchResult {
+            chunks,
+            mode: SearchMode::HybridRrf,
+            pack_patch: current_meta.patch_version,
+            fallback_reason: None,
+        })
     }
 
     fn lookup_entity(&self, name: &str, limit: usize) -> Result<EntityLookupResult, RagError> {
@@ -985,5 +1052,173 @@ mod tests {
         assert!(lookup.item_bases.is_empty());
         assert!(lookup.mod_pools.is_empty());
         assert!(lookup.skill_gems.is_empty());
+    }
+
+    type EmbedCallback = Box<dyn FnOnce() + Send>;
+
+    struct CallbackQueryEmbedder {
+        callback: std::sync::Mutex<Option<EmbedCallback>>,
+        vector: Vec<f32>,
+    }
+
+    impl QueryEmbedder for CallbackQueryEmbedder {
+        fn model_id(&self) -> &str {
+            FAKE_MODEL_ID
+        }
+
+        fn dimensions(&self) -> usize {
+            self.vector.len()
+        }
+
+        fn embed_query(&self, _query: &str) -> Result<Vec<f32>, RagError> {
+            if let Some(cb) = self.callback.lock().expect("callback lock").take() {
+                cb();
+            }
+            Ok(self.vector.clone())
+        }
+    }
+
+    #[test]
+    fn test_search_releases_conn_mutex_during_embed_query() {
+        let temp = TempDb::new();
+        seed_knowledge_db(&temp.path, FAKE_MODEL_ID, 3);
+
+        // Case 1: mutex is free during embed_query; status() succeeds and hybrid search completes.
+        let status_slot: Arc<std::sync::OnceLock<std::sync::Weak<SqliteKnowledgeStore>>> =
+            Arc::new(std::sync::OnceLock::new());
+        let status_slot_cb = Arc::clone(&status_slot);
+        let status_checked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let status_checked_cb = Arc::clone(&status_checked);
+
+        let status_embedder = Arc::new(CallbackQueryEmbedder {
+            callback: std::sync::Mutex::new(Some(Box::new(move || {
+                let store = status_slot_cb
+                    .get()
+                    .expect("weak store should be set")
+                    .upgrade()
+                    .expect("store should be alive");
+                let guard = store
+                    .conn
+                    .try_lock()
+                    .expect("conn mutex must NOT be held during embed_query");
+                drop(guard);
+                assert!(store.status().expect("status during embed_query").installed);
+                status_checked_cb.store(true, std::sync::atomic::Ordering::SeqCst);
+            }))),
+            vector: vec![1.0, 0.0, 0.0],
+        });
+        let status_store = Arc::new(
+            SqliteKnowledgeStore::new(temp.path.clone(), status_embedder)
+                .expect("store should open"),
+        );
+        status_slot
+            .set(Arc::downgrade(&status_store))
+            .expect("set weak store");
+
+        let hybrid = status_store
+            .search(&KnowledgeSearchQuery {
+                query: "spirit".to_string(),
+                category: None,
+                limit: 3,
+                use_vectors: true,
+            })
+            .expect("hybrid search should succeed");
+        assert!(status_checked.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(hybrid.mode, SearchMode::HybridRrf);
+        assert_eq!(hybrid.chunks[0].id, "c-spirit");
+
+        // Case 2: pack closed during embed_query degrades cleanly to FtsFallback.
+        let close_slot: Arc<std::sync::OnceLock<std::sync::Weak<SqliteKnowledgeStore>>> =
+            Arc::new(std::sync::OnceLock::new());
+        let close_slot_cb = Arc::clone(&close_slot);
+        let close_embedder = Arc::new(CallbackQueryEmbedder {
+            callback: std::sync::Mutex::new(Some(Box::new(move || {
+                let store = close_slot_cb
+                    .get()
+                    .expect("weak store should be set")
+                    .upgrade()
+                    .expect("store should be alive");
+                let guard = store
+                    .conn
+                    .try_lock()
+                    .expect("conn mutex must NOT be held during embed_query");
+                drop(guard);
+                store
+                    .close_handle()
+                    .expect("close_handle during embed_query should succeed");
+            }))),
+            vector: vec![1.0, 0.0, 0.0],
+        });
+        let close_store = Arc::new(
+            SqliteKnowledgeStore::new(temp.path.clone(), close_embedder)
+                .expect("store should open"),
+        );
+        close_slot
+            .set(Arc::downgrade(&close_store))
+            .expect("set weak store");
+
+        let closed_fallback = close_store
+            .search(&KnowledgeSearchQuery {
+                query: "spirit".to_string(),
+                category: None,
+                limit: 3,
+                use_vectors: true,
+            })
+            .expect("closing handle mid-embed must degrade cleanly");
+        assert_eq!(closed_fallback.mode, SearchMode::FtsFallback);
+        assert!(closed_fallback.fallback_reason.is_some());
+        assert_eq!(closed_fallback.chunks[0].id, "c-spirit");
+
+        // Case 3: pack reloaded with different embedding model mid-embed degrades to FtsFallback.
+        let reload_path = temp.dir.join("knowledge-reloaded.sqlite");
+        seed_knowledge_db(&reload_path, FAKE_MODEL_ID, 3);
+        let reload_path_cb = reload_path.clone();
+        let reload_slot: Arc<std::sync::OnceLock<std::sync::Weak<SqliteKnowledgeStore>>> =
+            Arc::new(std::sync::OnceLock::new());
+        let reload_slot_cb = Arc::clone(&reload_slot);
+        let reload_embedder = Arc::new(CallbackQueryEmbedder {
+            callback: std::sync::Mutex::new(Some(Box::new(move || {
+                let store = reload_slot_cb
+                    .get()
+                    .expect("weak store should be set")
+                    .upgrade()
+                    .expect("store should be alive");
+                let guard = store
+                    .conn
+                    .try_lock()
+                    .expect("conn mutex must NOT be held during embed_query");
+                drop(guard);
+                store
+                    .close_handle()
+                    .expect("close_handle during embed_query should succeed");
+                let conn = Connection::open(&reload_path_cb).expect("open db to mutate metadata");
+                conn.execute(
+                    "UPDATE pack_metadata SET value = 'different/model' WHERE key = 'embedding_model'",
+                    [],
+                )
+                .expect("update embedding_model");
+                drop(conn);
+                store.reload().expect("reload after metadata update");
+            }))),
+            vector: vec![1.0, 0.0, 0.0],
+        });
+        let reload_store = Arc::new(
+            SqliteKnowledgeStore::new(reload_path, reload_embedder).expect("store should open"),
+        );
+        reload_slot
+            .set(Arc::downgrade(&reload_store))
+            .expect("set weak store");
+
+        let reloaded_fallback = reload_store
+            .search(&KnowledgeSearchQuery {
+                query: "spirit".to_string(),
+                category: None,
+                limit: 3,
+                use_vectors: true,
+            })
+            .expect("reloading with different model mid-embed must degrade cleanly");
+        assert_eq!(reloaded_fallback.mode, SearchMode::FtsFallback);
+        assert!(reloaded_fallback.fallback_reason.is_some());
+        assert_eq!(reloaded_fallback.chunks[0].id, "c-spirit");
     }
 }
