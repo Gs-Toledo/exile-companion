@@ -1,22 +1,44 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
-import { AlertTriangle, Camera, Send, Square, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Camera,
+  Database,
+  Globe,
+  Loader2,
+  Send,
+  Square,
+  X,
+} from 'lucide-react';
 import type { ImageAttachment, StoredMessage } from '../../domain/chat';
+import type { WebSearchProviderId } from '../../domain/settings';
 import { MessageBubble } from './MessageBubble';
+
+const WEB_PROVIDER_LABELS: Record<WebSearchProviderId, string> = {
+  'official-poe2': 'PoE2 Oficial',
+  tavily: 'Tavily',
+  brave: 'Brave',
+};
 
 export interface ChatPanelProps {
   messages: StoredMessage[];
   pendingAttachments: ImageAttachment[];
   streamingContent: string;
   isStreaming: boolean;
+  toolStatus: string | null;
   errorBanner: string | null;
   hotkeyConflicts: string[];
   activeModel: string;
   activeModelSupportsVision: boolean;
+  ragEnabled: boolean;
+  webSearchEnabled: boolean;
+  webSearchProvider: WebSearchProviderId;
   onSendMessage: (text: string) => void;
   onCancelStream: () => void;
   onAttachScreenshot: (img: ImageAttachment) => void;
   onRemoveAttachment: (index: number) => void;
   onOpenSnipping: () => void;
+  onToggleRag: () => void;
+  onToggleWebSearch: () => void;
   onOpenSettings: () => void;
   onDismissError: () => void;
   onDismissHotkeyConflicts: () => void;
@@ -47,21 +69,28 @@ export function ChatPanel({
   pendingAttachments,
   streamingContent,
   isStreaming,
+  toolStatus,
   errorBanner,
   hotkeyConflicts,
   activeModel,
   activeModelSupportsVision,
+  ragEnabled,
+  webSearchEnabled,
+  webSearchProvider,
   onSendMessage,
   onCancelStream,
   onAttachScreenshot,
   onRemoveAttachment,
   onOpenSnipping,
+  onToggleRag,
+  onToggleWebSearch,
   onOpenSettings,
   onDismissError,
   onDismissHotkeyConflicts,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState('');
   const endRef = useRef<HTMLDivElement | null>(null);
+  const webProviderLabel = WEB_PROVIDER_LABELS[webSearchProvider] ?? 'PoE2 Oficial';
 
   const hasVisionMismatch = pendingAttachments.length > 0 && !activeModelSupportsVision;
   const canSend =
@@ -175,8 +204,22 @@ export function ChatPanel({
                 role={msg.role}
                 content={msg.content}
                 attachments={msg.attachments}
+                citations={msg.citations}
               />
             ))
+          )}
+
+          {isStreaming && toolStatus && (
+            <div className="flex justify-start">
+              <div
+                role="status"
+                aria-live="polite"
+                className="inline-flex items-center gap-1.5 rounded-full border border-obsidian-700 bg-obsidian-850/90 px-2.5 py-1 text-[11px] text-ash"
+              >
+                <Loader2 className="h-3 w-3 animate-spin text-amber-gold" aria-hidden="true" />
+                <span>{toolStatus}</span>
+              </div>
+            </div>
           )}
 
           {isStreaming && (
@@ -237,18 +280,56 @@ export function ChatPanel({
             </div>
           )}
 
-          <div className="flex items-end gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={onOpenSnipping}
               aria-label="Capturar tela"
               title="Capturar screenshot (Alt+S)"
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md border border-obsidian-700 bg-obsidian-850 px-2.5 text-xs font-medium text-ash transition-colors hover:border-amber-gold-dim hover:text-amber-gold"
+              className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-obsidian-700 bg-obsidian-850 px-2.5 text-[11px] font-medium text-ash transition-colors hover:border-amber-gold-dim hover:text-amber-gold"
             >
-              <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+              <Camera className="h-3 w-3" aria-hidden="true" />
               <span>Print</span>
             </button>
 
+            <button
+              type="button"
+              onClick={onToggleRag}
+              aria-pressed={ragEnabled}
+              aria-label="Alternar RAG PoE 2"
+              title={
+                ragEnabled
+                  ? 'RAG PoE 2 ativado (clique para desativar)'
+                  : 'RAG PoE 2 desativado (clique para ativar)'
+              }
+              className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors ${
+                ragEnabled
+                  ? 'border-amber-gold bg-amber-gold/15 text-amber-gold'
+                  : 'border-obsidian-700 bg-obsidian-850 text-ash hover:border-amber-gold-dim hover:text-parchment'
+              }`}
+            >
+              <Database className="h-3 w-3" aria-hidden="true" />
+              <span>RAG</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleWebSearch}
+              aria-pressed={webSearchEnabled}
+              aria-label="Alternar Busca Web"
+              title={`Busca Web (${webProviderLabel}) — ${webSearchEnabled ? 'ativada' : 'desativada'}`}
+              className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors ${
+                webSearchEnabled
+                  ? 'border-sky-400/70 bg-sky-500/15 text-sky-300'
+                  : 'border-obsidian-700 bg-obsidian-850 text-ash hover:border-sky-400/40 hover:text-parchment'
+              }`}
+            >
+              <Globe className="h-3 w-3" aria-hidden="true" />
+              <span>Web</span>
+            </button>
+          </div>
+
+          <div className="flex items-end gap-2">
             <textarea
               value={draft}
               onChange={(event) => setDraft(event.target.value)}

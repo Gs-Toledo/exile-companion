@@ -1,7 +1,26 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, KeyRound, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Cpu,
+  Database,
+  Download,
+  Globe,
+  KeyRound,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { LlmProvider, ProviderId, ProviderSecretId } from '../../domain/llm';
-import type { AppSettings, ConversationLanguage, DockSide } from '../../domain/settings';
+import type { PackStatus, PackUpdateInfo } from '../../domain/rag';
+import {
+  DEFAULT_RAG_MANIFEST_URL,
+  type AppSettings,
+  type ConversationLanguage,
+  type DockSide,
+  type OrchestrationMode,
+  type WebSearchProviderId,
+} from '../../domain/settings';
 
 const PROVIDER_MODEL_PRESETS: Record<ProviderId, readonly string[]> = {
   ollama: ['qwen2.5vl:7b', 'gemma3:4b', 'qwen2.5:7b', 'llama3.2:3b'],
@@ -19,11 +38,18 @@ export interface SettingsModalProps {
   ollamaModels: string[];
   isLoadingOllamaModels: boolean;
   hotkeyConflicts: string[];
+  ragPackStatus: PackStatus | null;
+  ragUpdateInfo: PackUpdateInfo | null;
+  isCheckingRagUpdate: boolean;
+  isInstallingRagUpdate: boolean;
+  ragActionMessage: string | null;
   onUpdateSettings: (next: Partial<AppSettings>) => void;
   onUpdateHotkeys: (toggleHotkey: string, screenshotHotkey: string) => void;
   onSaveApiKey: (secretId: ProviderSecretId, value: string) => Promise<void>;
   onDeleteApiKey: (secretId: ProviderSecretId) => Promise<void>;
   onRefreshOllamaModels: () => void;
+  onCheckRagUpdate: () => void;
+  onInstallRagUpdate: () => void;
   onClose: () => void;
 }
 
@@ -34,11 +60,18 @@ export function SettingsModal({
   ollamaModels,
   isLoadingOllamaModels,
   hotkeyConflicts,
+  ragPackStatus,
+  ragUpdateInfo,
+  isCheckingRagUpdate,
+  isInstallingRagUpdate,
+  ragActionMessage,
   onUpdateSettings,
   onUpdateHotkeys,
   onSaveApiKey,
   onDeleteApiKey,
   onRefreshOllamaModels,
+  onCheckRagUpdate,
+  onInstallRagUpdate,
   onClose,
 }: SettingsModalProps) {
   const activeBaseUrl =
@@ -54,6 +87,8 @@ export function SettingsModal({
   const [baseUrlDraft, setBaseUrlDraft] = useState(activeBaseUrl);
   const [opacityDraft, setOpacityDraft] = useState(settings.overlayOpacity);
   const [apiKeyDraft, setApiKeyDraft] = useState('');
+  const [searchApiKeyDraft, setSearchApiKeyDraft] = useState('');
+  const [ragManifestUrlDraft, setRagManifestUrlDraft] = useState(settings.ragManifestUrl);
   const [toggleHotkeyDraft, setToggleHotkeyDraft] = useState(settings.toggleHotkey);
   const [screenshotHotkeyDraft, setScreenshotHotkeyDraft] = useState(settings.screenshotHotkey);
 
@@ -63,6 +98,12 @@ export function SettingsModal({
   const presets = PROVIDER_MODEL_PRESETS[settings.activeProvider] ?? [];
   const activeSecretId = selectedProvider?.secretId;
   const hasSavedKey = activeSecretId ? secretStatus[activeSecretId] : false;
+  const searchSecretId: Extract<ProviderSecretId, 'tavily' | 'brave'> | null =
+    settings.webSearchProvider === 'tavily' || settings.webSearchProvider === 'brave'
+      ? settings.webSearchProvider
+      : null;
+  const searchProviderLabel = searchSecretId === 'tavily' ? 'Tavily' : 'Brave';
+  const hasSavedSearchKey = searchSecretId ? secretStatus[searchSecretId] : false;
 
   useEffect(() => {
     setModelDraft(settings.activeModel);
@@ -75,6 +116,14 @@ export function SettingsModal({
   useEffect(() => {
     setOpacityDraft(settings.overlayOpacity);
   }, [settings.overlayOpacity]);
+
+  useEffect(() => {
+    setRagManifestUrlDraft(settings.ragManifestUrl);
+  }, [settings.ragManifestUrl]);
+
+  useEffect(() => {
+    setSearchApiKeyDraft('');
+  }, [settings.webSearchProvider]);
 
   useEffect(() => {
     setToggleHotkeyDraft(settings.toggleHotkey);
@@ -134,6 +183,23 @@ export function SettingsModal({
     const keyToSave = apiKeyDraft;
     setApiKeyDraft('');
     await onSaveApiKey(activeSecretId, keyToSave);
+  };
+
+  const handleSaveSearchKey = async () => {
+    if (!searchSecretId || !searchApiKeyDraft.trim()) {
+      return;
+    }
+    const keyToSave = searchApiKeyDraft;
+    setSearchApiKeyDraft('');
+    await onSaveApiKey(searchSecretId, keyToSave);
+  };
+
+  const commitRagManifestUrl = () => {
+    const normalized = ragManifestUrlDraft.trim() || DEFAULT_RAG_MANIFEST_URL;
+    setRagManifestUrlDraft(normalized);
+    if (normalized !== settings.ragManifestUrl) {
+      onUpdateSettings({ ragManifestUrl: normalized });
+    }
   };
 
   return (
@@ -367,6 +433,228 @@ export function SettingsModal({
               </p>
             </section>
           )}
+
+          {/* Base de Conhecimento (RAG PoE 2) */}
+          <section className="space-y-3 border-t border-obsidian-700 pt-4">
+            <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ash">
+              <Database className="h-3.5 w-3.5 text-amber-gold" aria-hidden="true" />
+              <span>Base de Conhecimento (RAG PoE 2)</span>
+            </h3>
+
+            <div className="rounded-md border border-obsidian-700 bg-obsidian-850/80 px-3 py-2 text-[11px] text-parchment/90">
+              {ragPackStatus?.installed ? (
+                <div className="space-y-0.5">
+                  <p>
+                    Pacote <span className="font-mono text-amber-gold">{ragPackStatus.packVersion ?? '—'}</span>{' '}
+                    · Patch <span className="font-mono">{ragPackStatus.patchVersion ?? '—'}</span>
+                  </p>
+                  <p className="text-ash">{ragPackStatus.chunkCount} chunks indexados</p>
+                </div>
+              ) : (
+                <p className="text-ash">Nenhum pacote instalado</p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={onCheckRagUpdate}
+                disabled={isCheckingRagUpdate || isInstallingRagUpdate}
+                className="inline-flex items-center gap-1.5 rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1.5 text-xs text-parchment hover:border-amber-gold-dim hover:text-amber-gold disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${isCheckingRagUpdate ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>Verificar atualizações</span>
+              </button>
+
+              {ragUpdateInfo?.updateAvailable && (
+                <button
+                  type="button"
+                  onClick={onInstallRagUpdate}
+                  disabled={isInstallingRagUpdate || isCheckingRagUpdate}
+                  className="inline-flex items-center gap-1.5 rounded bg-amber-gold px-2.5 py-1.5 text-xs font-semibold text-obsidian-950 hover:bg-amber-gold-hover disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Instalar atualização</span>
+                </button>
+              )}
+            </div>
+
+            {ragUpdateInfo?.updateAvailable && (
+              <p className="text-[11px] text-amber-gold">
+                Nova versão disponível:{' '}
+                <span className="font-mono">{ragUpdateInfo.latest.packVersion}</span> (patch{' '}
+                <span className="font-mono">{ragUpdateInfo.latest.patchVersion}</span>)
+              </p>
+            )}
+
+            {ragActionMessage && (
+              <p role="status" className="text-[11px] text-parchment/90">
+                {ragActionMessage}
+              </p>
+            )}
+
+            <div className="space-y-1">
+              <label className="flex cursor-pointer items-center gap-2 text-parchment/90">
+                <input
+                  type="checkbox"
+                  aria-label="Busca híbrida vetorial (ONNX em CPU)"
+                  checked={settings.ragVectorEnabled}
+                  onChange={(event) =>
+                    onUpdateSettings({ ragVectorEnabled: event.target.checked })
+                  }
+                  className="h-3.5 w-3.5 accent-[#c9a25e]"
+                />
+                <span>Busca híbrida vetorial (ONNX em CPU)</span>
+              </label>
+              <p className="text-[10px] text-ash">
+                Padrão ultraleve usa apenas FTS5; ativar baixa multilingual-e5-small (~120 MB) em
+                CPU sem usar VRAM do PoE 2.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-1 text-parchment/90">
+              <label htmlFor="rag-manifest-url-input">URL do manifest RAG</label>
+              <div className="flex gap-2">
+                <input
+                  id="rag-manifest-url-input"
+                  type="url"
+                  aria-label="URL do manifest RAG"
+                  value={ragManifestUrlDraft}
+                  onChange={(event) => setRagManifestUrlDraft(event.target.value)}
+                  onBlur={commitRagManifestUrl}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      commitRagManifestUrl();
+                    }
+                  }}
+                  className="min-w-0 flex-1 rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1.5 font-mono text-xs text-parchment focus:border-amber-gold-dim focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={commitRagManifestUrl}
+                  className="rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1 text-xs text-ash hover:border-amber-gold-dim hover:text-parchment"
+                >
+                  Salvar manifest
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* Busca Web */}
+          <section className="space-y-3 border-t border-obsidian-700 pt-4">
+            <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ash">
+              <Globe className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+              <span>Busca Web</span>
+            </h3>
+
+            <label className="flex flex-col gap-1 text-parchment/90">
+              <span>Provedor de busca web</span>
+              <select
+                aria-label="Provedor de busca web"
+                value={settings.webSearchProvider}
+                onChange={(event) =>
+                  onUpdateSettings({
+                    webSearchProvider: event.target.value as WebSearchProviderId,
+                  })
+                }
+                className="rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1.5 text-xs text-parchment focus:border-sky-400/70 focus:outline-none"
+              >
+                <option value="official-poe2">
+                  Fontes Oficiais PoE 2 (sem chave — poe2wiki + anúncios)
+                </option>
+                <option value="tavily">Tavily Search (BYOK)</option>
+                <option value="brave">Brave Search (BYOK)</option>
+              </select>
+            </label>
+
+            {searchSecretId && (
+              <div className="space-y-2 rounded-md border border-obsidian-700 bg-obsidian-850/50 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="search-api-key-input"
+                    className="text-[11px] font-medium text-parchment/90"
+                  >
+                    Chave de busca ({searchProviderLabel})
+                  </label>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] ${
+                      hasSavedSearchKey
+                        ? 'border-emerald-500/40 bg-emerald-950/50 text-emerald-300'
+                        : 'border-obsidian-700 bg-obsidian-850 text-ash'
+                    }`}
+                  >
+                    {hasSavedSearchKey && <ShieldCheck className="h-3 w-3" aria-hidden="true" />}
+                    {hasSavedSearchKey ? 'Salva no Windows Credential Manager' : 'Não configurada'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    id="search-api-key-input"
+                    type="password"
+                    aria-label={`Chave de busca (${searchProviderLabel})`}
+                    value={searchApiKeyDraft}
+                    onChange={(event) => setSearchApiKeyDraft(event.target.value)}
+                    placeholder="Cole uma nova chave de busca para substituir"
+                    autoComplete="off"
+                    className="min-w-0 flex-1 rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1.5 font-mono text-xs text-parchment placeholder:font-sans placeholder:text-ash/60 focus:border-sky-400/70 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveSearchKey()}
+                    disabled={!searchApiKeyDraft.trim()}
+                    className="rounded bg-sky-500 px-3 py-1.5 text-xs font-semibold text-obsidian-950 hover:bg-sky-400 disabled:opacity-40"
+                  >
+                    Salvar chave de busca
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void onDeleteApiKey(searchSecretId)}
+                    disabled={!hasSavedSearchKey}
+                    aria-label="Remover chave de busca"
+                    className="inline-flex items-center gap-1 rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1.5 text-xs text-ash hover:border-red-500/60 hover:text-red-300 disabled:opacity-40"
+                  >
+                    <Trash2 className="h-3 w-3" aria-hidden="true" />
+                    <span>Remover</span>
+                  </button>
+                </div>
+
+                <p className="text-[10px] text-ash">
+                  Gravada exclusivamente no Windows Credential Manager e nunca salva nas
+                  configurações.
+                </p>
+              </div>
+            )}
+          </section>
+
+          {/* Modo de Execução IA */}
+          <section className="space-y-2 border-t border-obsidian-700 pt-4">
+            <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ash">
+              <Cpu className="h-3.5 w-3.5 text-amber-gold" aria-hidden="true" />
+              <span>Modo de Execução IA</span>
+            </h3>
+            <label className="flex flex-col gap-1 text-parchment/90">
+              <span>Modo de execução IA</span>
+              <select
+                aria-label="Modo de execução IA"
+                value={settings.orchestrationMode}
+                onChange={(event) =>
+                  onUpdateSettings({
+                    orchestrationMode: event.target.value as OrchestrationMode,
+                  })
+                }
+                className="rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1.5 text-xs text-parchment focus:border-amber-gold-dim focus:outline-none"
+              >
+                <option value="auto">Automático (Tool Calling quando suportado)</option>
+                <option value="deterministicLight">
+                  Local Leve (Pré-recuperação determinística — ideal para modelos 3B–8B)
+                </option>
+              </select>
+            </label>
+          </section>
 
           {/* Janela & Atalhos */}
           <section className="space-y-3 border-t border-obsidian-700 pt-4">

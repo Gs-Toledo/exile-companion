@@ -15,10 +15,13 @@ import type {
   CapturedImage,
   CapturePort,
   CaptureRect,
+  RagPort,
   SecretsPort,
   StoragePort,
+  WebSearchPort,
   WindowPort,
 } from '../../domain/ports';
+import type { PackStatus, PackUpdateInfo } from '../../domain/rag';
 import {
   DEFAULT_RAG_MANIFEST_URL,
   type AppSettings,
@@ -83,7 +86,7 @@ function sanitizeSettings(settings: AppSettings): AppSettings {
     openaiCompatibleBaseUrl: settings.openaiCompatibleBaseUrl,
     ragEnabled: Boolean(settings.ragEnabled),
     ragVectorEnabled: Boolean(settings.ragVectorEnabled),
-    ragManifestUrl: settings.ragManifestUrl || DEFAULT_RAG_MANIFEST_URL,
+    ragManifestUrl: settings.ragManifestUrl.trim() || DEFAULT_RAG_MANIFEST_URL,
     webSearchEnabled: Boolean(settings.webSearchEnabled),
     webSearchProvider: settings.webSearchProvider ?? 'official-poe2',
     orchestrationMode: settings.orchestrationMode ?? 'auto',
@@ -125,6 +128,8 @@ export interface AppDependencies {
   window: WindowPort;
   orchestrator: ChatOrchestrator;
   providers: LlmProviderRegistry;
+  rag?: RagPort;
+  webSearch?: WebSearchPort;
 }
 
 export interface AppState {
@@ -135,6 +140,12 @@ export interface AppState {
   pendingAttachments: ImageAttachment[];
   streamingContent: string;
   isStreaming: boolean;
+  toolStatus: string | null;
+  ragPackStatus: PackStatus | null;
+  ragUpdateInfo: PackUpdateInfo | null;
+  isCheckingRagUpdate: boolean;
+  isInstallingRagUpdate: boolean;
+  ragActionMessage: string | null;
   errorBanner: string | null;
   hotkeyConflicts: string[];
   isSettingsOpen: boolean;
@@ -160,6 +171,11 @@ export interface AppState {
   sendMessage: (text: string) => Promise<void>;
   cancelStream: () => void;
   updateSettings: (next: Partial<AppSettings>) => Promise<void>;
+  toggleRag: () => Promise<void>;
+  toggleWebSearch: () => Promise<void>;
+  refreshRagPackStatus: () => Promise<void>;
+  checkRagUpdate: () => Promise<void>;
+  installRagUpdate: () => Promise<void>;
   updateHotkeys: (toggleHotkey: string, screenshotHotkey: string) => Promise<void>;
   saveApiKey: (secretId: ProviderSecretId, value: string) => Promise<void>;
   deleteApiKey: (secretId: ProviderSecretId) => Promise<void>;
@@ -185,7 +201,7 @@ export function createAppStore(deps: AppDependencies): AppStore {
     const abortActiveStream = () => {
       activeAbortController?.abort();
       activeAbortController = null;
-      set({ isStreaming: false, streamingContent: '' });
+      set({ isStreaming: false, streamingContent: '', toolStatus: null });
     };
 
     const runWithHiddenWindow = async <T>(action: () => Promise<T>): Promise<T> => {
@@ -231,6 +247,12 @@ export function createAppStore(deps: AppDependencies): AppStore {
     pendingAttachments: [],
     streamingContent: '',
     isStreaming: false,
+    toolStatus: null,
+    ragPackStatus: null,
+    ragUpdateInfo: null,
+    isCheckingRagUpdate: false,
+    isInstallingRagUpdate: false,
+    ragActionMessage: null,
     errorBanner: null,
     hotkeyConflicts: [],
     isSettingsOpen: false,
@@ -249,14 +271,16 @@ export function createAppStore(deps: AppDependencies): AppStore {
 
     async initialize() {
       try {
-        const [rawSettings, conversations, hotkeyReport, secretEntries] = await Promise.all([
-          deps.storage.getSettings(),
-          deps.storage.listConversations(),
-          deps.window.getHotkeyReport(),
-          Promise.all(
-            ALL_SECRET_IDS.map(async (id) => [id, await deps.secrets.hasApiKey(id)] as const),
-          ),
-        ]);
+        const [rawSettings, conversations, hotkeyReport, secretEntries, ragPackStatus] =
+          await Promise.all([
+            deps.storage.getSettings(),
+            deps.storage.listConversations(),
+            deps.window.getHotkeyReport(),
+            Promise.all(
+              ALL_SECRET_IDS.map(async (id) => [id, await deps.secrets.hasApiKey(id)] as const),
+            ),
+            deps.rag ? deps.rag.getPackStatus().catch(() => null) : Promise.resolve(null),
+          ]);
 
         const settings = sanitizeSettings(rawSettings);
         const secretStatus = createEmptySecretStatus();
@@ -276,6 +300,7 @@ export function createAppStore(deps: AppDependencies): AppStore {
           messages,
           hotkeyConflicts: hotkeyReport.conflicts,
           secretStatus,
+          ragPackStatus,
           activeModelSupportsVision: computeSupportsVision(
             deps.providers,
             settings.activeProvider,
@@ -485,6 +510,7 @@ export function createAppStore(deps: AppDependencies): AppStore {
       set({
         isStreaming: true,
         streamingContent: '',
+        toolStatus: null,
         errorBanner: null,
         pendingAttachments: [],
       });
@@ -513,6 +539,12 @@ export function createAppStore(deps: AppDependencies): AppStore {
             }
             set({ streamingContent: accumulatedText });
           },
+          onToolStatus: (status) => {
+            if (!isCurrentStream()) {
+              return;
+            }
+            set({ toolStatus: status });
+          },
           signal: controller.signal,
         });
 
@@ -527,6 +559,7 @@ export function createAppStore(deps: AppDependencies): AppStore {
               : [...state.messages, result.userMessage, result.assistantMessage],
             isStreaming: false,
             streamingContent: '',
+            toolStatus: null,
           };
         });
       } catch (err) {
@@ -539,12 +572,17 @@ export function createAppStore(deps: AppDependencies): AppStore {
             if (!canRefreshAbortedStream()) {
               return;
             }
-            set({ messages: refreshed, isStreaming: false, streamingContent: '' });
+            set({
+              messages: refreshed,
+              isStreaming: false,
+              streamingContent: '',
+              toolStatus: null,
+            });
           } catch {
             if (!canRefreshAbortedStream()) {
               return;
             }
-            set({ isStreaming: false, streamingContent: '' });
+            set({ isStreaming: false, streamingContent: '', toolStatus: null });
           }
           return;
         }
@@ -555,6 +593,7 @@ export function createAppStore(deps: AppDependencies): AppStore {
         set({
           isStreaming: false,
           streamingContent: '',
+          toolStatus: null,
           ...(userMessageSaved ? {} : { pendingAttachments: attachments }),
           errorBanner: formatErrorMessage(err),
         });
@@ -569,7 +608,7 @@ export function createAppStore(deps: AppDependencies): AppStore {
       // Keep activeAbortController pointing to this request until it settles so an ABORTED
       // catch can still refresh the saved user message unless superseded by a new stream or switch.
       activeAbortController?.abort();
-      set({ isStreaming: false, streamingContent: '' });
+      set({ isStreaming: false, streamingContent: '', toolStatus: null });
     },
 
     async updateSettings(next) {
@@ -612,6 +651,79 @@ export function createAppStore(deps: AppDependencies): AppStore {
           settings: previous,
           activeModelSupportsVision: previousSupportsVision,
           errorBanner: formatErrorMessage(err),
+        });
+      }
+    },
+
+    async toggleRag() {
+      await get().updateSettings({ ragEnabled: !get().settings.ragEnabled });
+    },
+
+    async toggleWebSearch() {
+      await get().updateSettings({ webSearchEnabled: !get().settings.webSearchEnabled });
+    },
+
+    async refreshRagPackStatus() {
+      if (!deps.rag) {
+        return;
+      }
+      try {
+        const status = await deps.rag.getPackStatus();
+        set({ ragPackStatus: status });
+      } catch (err) {
+        set({ ragActionMessage: formatErrorMessage(err) });
+      }
+    },
+
+    async checkRagUpdate() {
+      if (!deps.rag) {
+        set({ ragActionMessage: 'Base de conhecimento RAG indisponível.' });
+        return;
+      }
+      set({ isCheckingRagUpdate: true, ragActionMessage: null });
+      try {
+        const info = await deps.rag.checkUpdate();
+        set({
+          ragUpdateInfo: info,
+          isCheckingRagUpdate: false,
+          ragActionMessage: info.updateAvailable
+            ? 'Nova atualização pronta para instalação.'
+            : 'Sua base de conhecimento PoE 2 já está atualizada.',
+        });
+      } catch (err) {
+        set({
+          isCheckingRagUpdate: false,
+          ragActionMessage: `Falha ao verificar atualizações: ${formatErrorMessage(err)}`,
+        });
+      }
+    },
+
+    async installRagUpdate() {
+      if (!deps.rag) {
+        set({ ragActionMessage: 'Base de conhecimento RAG indisponível.' });
+        return;
+      }
+      set({ isInstallingRagUpdate: true, ragActionMessage: null });
+      try {
+        const status = await deps.rag.installUpdate();
+        set((state) => ({
+          ragPackStatus: status,
+          ragUpdateInfo: state.ragUpdateInfo
+            ? {
+                ...state.ragUpdateInfo,
+                updateAvailable: false,
+                currentVersion: status.packVersion,
+              }
+            : null,
+          isInstallingRagUpdate: false,
+          ragActionMessage: status.packVersion
+            ? `Pacote ${status.packVersion} (patch ${status.patchVersion ?? '—'}) instalado com sucesso.`
+            : 'Atualização da base PoE 2 instalada com sucesso.',
+        }));
+      } catch (err) {
+        set({
+          isInstallingRagUpdate: false,
+          ragActionMessage: `Falha ao instalar atualização: ${formatErrorMessage(err)}`,
         });
       }
     },

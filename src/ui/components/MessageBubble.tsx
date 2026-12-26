@@ -1,11 +1,29 @@
 import type { ReactNode } from 'react';
-import type { ImageAttachment, MessageRole } from '../../domain/chat';
+import { ExternalLink } from 'lucide-react';
+import type { ImageAttachment, MessageCitation, MessageRole } from '../../domain/chat';
 
 export interface MessageBubbleProps {
   role: MessageRole;
   content: string;
   attachments?: ImageAttachment[];
+  citations?: MessageCitation[];
   isStreaming?: boolean;
+}
+
+function getSafeHttpUrl(url: string | null | undefined): string | null {
+  if (!url) {
+    return null;
+  }
+  const trimmed = url.trim();
+  if (!trimmed) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null;
+  } catch {
+    return null;
+  }
 }
 
 function renderInlineFormatting(text: string, keyPrefix: string): ReactNode[] {
@@ -96,6 +114,7 @@ export function MessageBubble({
   role,
   content,
   attachments = [],
+  citations = [],
   isStreaming = false,
 }: MessageBubbleProps) {
   const isUser = role === 'user';
@@ -128,6 +147,54 @@ export function MessageBubble({
         ) : isStreaming ? (
           <p className="animate-pulse text-ash">Pensando...</p>
         ) : null}
+
+        {citations.length > 0 && (
+          <div className="space-y-1.5 border-t border-obsidian-700/80 pt-2">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-ash">Fontes</p>
+            <div className="flex flex-wrap gap-1.5">
+              {citations.map((citation, idx) => {
+                const isRag = citation.sourceType === 'rag';
+                const safeUrl = getSafeHttpUrl(citation.url);
+                const badge = (
+                  <span
+                    className={`rounded px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${
+                      isRag
+                        ? 'bg-amber-gold/20 text-amber-gold'
+                        : 'bg-sky-500/20 text-sky-300'
+                    }`}
+                  >
+                    {isRag ? 'RAG' : 'Web'}
+                  </span>
+                );
+                const chipClass =
+                  'inline-flex max-w-full items-center gap-1.5 rounded border border-obsidian-700 bg-obsidian-850 px-1.5 py-0.5 text-[10px] text-parchment/90';
+
+                if (safeUrl) {
+                  return (
+                    <a
+                      key={`cit-${idx}-${safeUrl}`}
+                      href={safeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`${chipClass} transition-colors hover:border-amber-gold-dim hover:text-parchment`}
+                    >
+                      {badge}
+                      <span className="truncate">{citation.title}</span>
+                      <ExternalLink className="h-2.5 w-2.5 shrink-0 text-ash" aria-hidden="true" />
+                    </a>
+                  );
+                }
+
+                return (
+                  <span key={`cit-${idx}-${citation.title}`} className={chipClass}>
+                    {badge}
+                    <span className="truncate">{citation.title}</span>
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </article>
     </div>
   );

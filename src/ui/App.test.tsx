@@ -8,7 +8,8 @@ import { SystemPromptComposer } from '../application/systemPromptComposer';
 import type { ConversationSummary, StoredMessage } from '../domain/chat';
 import { TAURI_EVENTS } from '../domain/constants';
 import { LlmError, type ProviderSecretId } from '../domain/llm';
-import type { CapturePort, SecretsPort, StoragePort, WindowPort } from '../domain/ports';
+import type { CapturePort, RagPort, SecretsPort, StoragePort, WebSearchPort, WindowPort } from '../domain/ports';
+import type { PackStatus, PackUpdateInfo } from '../domain/rag';
 import {
   DEFAULT_RAG_MANIFEST_URL,
   type AppSettings,
@@ -52,6 +53,9 @@ interface TestHarnessOptions {
   conversations?: ConversationSummary[];
   messages?: StoredMessage[];
   secretPresence?: Partial<Record<ProviderSecretId, boolean>>;
+  ragPackStatus?: PackStatus;
+  ragUpdateInfo?: PackUpdateInfo;
+  ragInstalledStatus?: PackStatus;
 }
 
 function createTestHarness(options: TestHarnessOptions = {}) {
@@ -160,12 +164,75 @@ function createTestHarness(options: TestHarnessOptions = {}) {
     getHotkeyReport: vi.fn(async () => hotkeyReport),
   };
 
+  const defaultPackStatus: PackStatus = options.ragPackStatus ?? {
+    installed: false,
+    packVersion: null,
+    patchVersion: null,
+    chunkCount: 0,
+    embeddingModel: null,
+    embeddingDim: null,
+    dbPath: 'C:\\data\\knowledge.db',
+  };
+  let currentPackStatus: PackStatus = { ...defaultPackStatus };
+  const defaultUpdateInfo: PackUpdateInfo = options.ragUpdateInfo ?? {
+    updateAvailable: false,
+    currentVersion: currentPackStatus.packVersion,
+    latest: {
+      packVersion: '2026.02.0',
+      patchVersion: '0.2.1',
+      downloadUrl: 'https://example.com/pack.zip',
+      sha256: 'abc123',
+      sizeBytes: 1024,
+      embeddingModel: null,
+      embeddingDim: null,
+    },
+  };
+  const installedPackStatus: PackStatus = options.ragInstalledStatus ?? {
+    installed: true,
+    packVersion: defaultUpdateInfo.latest.packVersion,
+    patchVersion: defaultUpdateInfo.latest.patchVersion,
+    chunkCount: 1450,
+    embeddingModel: null,
+    embeddingDim: null,
+    dbPath: 'C:\\data\\knowledge.db',
+  };
+
+  const rag: RagPort = {
+    search: vi.fn(async () => ({
+      chunks: [],
+      mode: 'ftsOnly' as const,
+      packPatch: currentPackStatus.patchVersion,
+      fallbackReason: null,
+    })),
+    lookupEntity: vi.fn(async () => ({
+      passiveNodes: [],
+      itemBases: [],
+      modPools: [],
+      skillGems: [],
+    })),
+    getPackStatus: vi.fn(async () => ({ ...currentPackStatus })),
+    checkUpdate: vi.fn(async () => defaultUpdateInfo),
+    installUpdate: vi.fn(async () => {
+      currentPackStatus = { ...installedPackStatus };
+      return { ...currentPackStatus };
+    }),
+  };
+
+  const webSearch: WebSearchPort = {
+    search: vi.fn(async () => ({
+      provider: currentSettings.webSearchProvider,
+      results: [],
+    })),
+  };
+
   const providers = createDefaultProviderRegistry();
   const orchestrator = new ChatOrchestrator({
     providers,
     storage,
     secrets,
     promptComposer: new SystemPromptComposer(),
+    rag,
+    webSearch,
   });
 
   const store = createAppStore({
@@ -175,6 +242,8 @@ function createTestHarness(options: TestHarnessOptions = {}) {
     window: windowPort,
     orchestrator,
     providers,
+    rag,
+    webSearch,
   });
 
   return {
@@ -185,6 +254,8 @@ function createTestHarness(options: TestHarnessOptions = {}) {
     windowPort,
     providers,
     orchestrator,
+    rag,
+    webSearch,
     setBackendSettings: (patch: Partial<AppSettings>) => {
       currentSettings = { ...currentSettings, ...patch };
     },
@@ -774,5 +845,283 @@ describe('Exile Companion UI', () => {
         expect.objectContaining({ overlayOpacity: 0.6 }),
       );
     });
+  });
+
+  it('toggles RAG and Web Search pills in ChatPanel and persists settings via storagePort', async () => {
+    const user = userEvent.setup();
+    const { store, storage, orchestrator } = createTestHarness({
+      settings: {
+        ragEnabled: true,
+        webSearchEnabled: false,
+        webSearchProvider: 'official-poe2',
+      },
+    });
+    await store.getState().initialize();
+    vi.mocked(storage.updateSettings).mockClear();
+
+    render(<App store={store} />);
+
+    const ragButton = screen.getByRole('button', { name: /alternar rag poe 2/i });
+    const webButton = screen.getByRole('button', { name: /alternar busca web/i });
+
+    expect(ragButton).toHaveAttribute('aria-pressed', 'true');
+    expect(webButton).toHaveAttribute('aria-pressed', 'false');
+    expect(webButton).toHaveAttribute('title', expect.stringMatching(/PoE2 Oficial/i));
+
+    await user.click(ragButton);
+    await waitFor(() => {
+      expect(storage.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ ragEnabled: false }),
+      );
+    });
+    expect(ragButton).toHaveAttribute('aria-pressed', 'false');
+
+    await user.click(webButton);
+    await waitFor(() => {
+      expect(storage.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ webSearchEnabled: true }),
+      );
+    });
+    expect(webButton).toHaveAttribute('aria-pressed', 'true');
+
+    // Verify live toolStatus pill renders while streaming and clears when finished.
+    let resolveStream!: (value: { userMessage: StoredMessage; assistantMessage: StoredMessage }) => void;
+    let triggerStatus: ((status: string | null) => void) | undefined;
+    vi.spyOn(orchestrator, 'sendMessage').mockImplementation((params) => {
+      triggerStatus = params.onToolStatus;
+      return new Promise((resolve) => {
+        resolveStream = resolve;
+      });
+    });
+
+    let sendPromise!: Promise<void>;
+    act(() => {
+      sendPromise = store.getState().sendMessage('Como funciona Spirit?');
+    });
+    act(() => {
+      triggerStatus?.('Consultando base PoE 2...');
+    });
+    expect(await screen.findByText('Consultando base PoE 2...')).toBeInTheDocument();
+
+    const msgBase: Omit<StoredMessage, 'id' | 'role' | 'content'> = {
+      conversationId: 'conv-1',
+      attachments: [],
+      citations: [],
+      createdAt: '2026-12-23T00:00:00.000Z',
+    };
+    await act(async () => {
+      resolveStream({
+        userMessage: { ...msgBase, id: 'u-rag', role: 'user', content: 'Como funciona Spirit?' },
+        assistantMessage: { ...msgBase, id: 'a-rag', role: 'assistant', content: 'Spirit reserva auras.' },
+      });
+      await sendPromise;
+    });
+    expect(screen.queryByText('Consultando base PoE 2...')).not.toBeInTheDocument();
+  });
+
+  it('renders RAG and Web source citation chips under assistant messages and ignores unsafe non-http URLs', async () => {
+    const seededMessages: StoredMessage[] = [
+      {
+        id: 'm-citations',
+        conversationId: 'conv-1',
+        role: 'assistant',
+        content: 'Aqui estão as fontes verificadas sobre Spirit.',
+        attachments: [],
+        citations: [
+          {
+            sourceType: 'rag',
+            title: 'Spirit Mechanic',
+            url: 'https://poe2wiki.net/wiki/Spirit',
+            category: 'mechanic',
+          },
+          {
+            sourceType: 'web',
+            title: 'PoE 2 Patch 0.2 Notes',
+            url: 'http://example.com/patch-0-2',
+          },
+          {
+            sourceType: 'web',
+            title: 'Unsafe Link',
+            url: 'javascript:alert(1)',
+          },
+        ],
+        createdAt: '2026-12-23T00:00:00.000Z',
+      },
+    ];
+    const { store } = createTestHarness({ messages: seededMessages });
+    await store.getState().initialize();
+
+    render(<App store={store} />);
+
+    expect(screen.getByText(/^Fontes$/)).toBeInTheDocument();
+
+    const ragLink = screen.getByRole('link', { name: /spirit mechanic/i });
+    expect(ragLink).toHaveAttribute('href', 'https://poe2wiki.net/wiki/Spirit');
+    expect(ragLink).toHaveAttribute('target', '_blank');
+    expect(ragLink).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(ragLink).toHaveTextContent('RAG');
+
+    const webLink = screen.getByRole('link', { name: /poe 2 patch 0\.2 notes/i });
+    expect(webLink).toHaveAttribute('href', 'http://example.com/patch-0-2');
+    expect(webLink).toHaveAttribute('target', '_blank');
+    expect(webLink).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(webLink).toHaveTextContent('Web');
+
+    expect(screen.getByText('Unsafe Link')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /unsafe link/i })).not.toBeInTheDocument();
+  });
+
+  it('displays RAG pack status, checks updates, and installs update from SettingsModal', async () => {
+    const user = userEvent.setup();
+    const { store, rag, storage } = createTestHarness({
+      settings: {
+        ragManifestUrl: 'https://custom.example/manifest.json',
+      },
+      ragPackStatus: {
+        installed: true,
+        packVersion: '2026.01.0',
+        patchVersion: '0.2.0',
+        chunkCount: 1200,
+        embeddingModel: null,
+        embeddingDim: null,
+        dbPath: 'C:\\data\\knowledge.db',
+      },
+      ragUpdateInfo: {
+        updateAvailable: true,
+        currentVersion: '2026.01.0',
+        latest: {
+          packVersion: '2026.02.0',
+          patchVersion: '0.2.1',
+          downloadUrl: 'https://example.com/pack.zip',
+          sha256: 'abc123',
+          sizeBytes: 2048,
+          embeddingModel: null,
+          embeddingDim: null,
+        },
+      },
+      ragInstalledStatus: {
+        installed: true,
+        packVersion: '2026.02.0',
+        patchVersion: '0.2.1',
+        chunkCount: 1450,
+        embeddingModel: null,
+        embeddingDim: null,
+        dbPath: 'C:\\data\\knowledge.db',
+      },
+    });
+    await store.getState().initialize();
+
+    render(<App store={store} />);
+    await user.click(screen.getByRole('button', { name: /configurações/i }));
+
+    expect(screen.getByText(/2026\.01\.0/)).toBeInTheDocument();
+    expect(screen.getByText(/0\.2\.0/)).toBeInTheDocument();
+    expect(screen.getByText(/1200/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /verificar atualizações/i }));
+    await waitFor(() => {
+      expect(rag.checkUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    const installButton = await screen.findByRole('button', { name: /instalar atualização/i });
+    expect(screen.getByText(/2026\.02\.0/)).toBeInTheDocument();
+    expect(screen.getByText(/0\.2\.1/)).toBeInTheDocument();
+
+    await user.click(installButton);
+    await waitFor(() => {
+      expect(rag.installUpdate).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByText(/1450/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /instalar atualização/i })).not.toBeInTheDocument();
+
+    // Vector toggle persists ragVectorEnabled
+    const vectorCheckbox = screen.getByLabelText(/busca híbrida vetorial/i);
+    await user.click(vectorCheckbox);
+    await waitFor(() => {
+      expect(storage.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ ragVectorEnabled: true }),
+      );
+    });
+
+    // Whitespace manifest URL falls back to DEFAULT_RAG_MANIFEST_URL
+    const manifestInput = screen.getByLabelText(/url do manifest rag/i);
+    await user.clear(manifestInput);
+    await user.type(manifestInput, '   ');
+    fireEvent.blur(manifestInput);
+    await waitFor(() => {
+      expect(storage.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ ragManifestUrl: DEFAULT_RAG_MANIFEST_URL }),
+      );
+    });
+  });
+
+  it('saves Tavily search API key via secretsPort only and never includes it in storagePort.updateSettings', async () => {
+    const user = userEvent.setup();
+    const tavilySecret = 'tvly-super-secret-poe2-search-key';
+    const { store, secrets, storage } = createTestHarness({
+      settings: {
+        activeProvider: 'ollama',
+        webSearchProvider: 'official-poe2',
+      },
+    });
+    await store.getState().initialize();
+
+    render(<App store={store} />);
+    await user.click(screen.getByRole('button', { name: /configurações/i }));
+
+    await user.selectOptions(screen.getByLabelText(/provedor de busca web/i), 'tavily');
+    await waitFor(() => {
+      expect(storage.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ webSearchProvider: 'tavily' }),
+      );
+    });
+
+    const searchKeyInput = screen.getByLabelText(/chave de busca \(tavily\)/i);
+    await user.type(searchKeyInput, tavilySecret);
+    await user.click(screen.getByRole('button', { name: /salvar chave de busca/i }));
+
+    await waitFor(() => {
+      expect(secrets.saveApiKey).toHaveBeenCalledWith('tavily', tavilySecret);
+    });
+    expect(searchKeyInput).toHaveValue('');
+    expect(screen.getByText(/salva no windows credential manager/i)).toBeInTheDocument();
+
+    for (const [persistedSettings] of vi.mocked(storage.updateSettings).mock.calls) {
+      const serialized = JSON.stringify(persistedSettings);
+      expect(serialized).not.toContain(tavilySecret);
+      expect(persistedSettings).not.toHaveProperty('apiKey');
+      expect(persistedSettings).not.toHaveProperty('searchApiKey');
+      expect(persistedSettings).not.toHaveProperty('tavilyApiKey');
+    }
+  });
+
+  it('allows changing orchestration mode between auto and deterministicLight in SettingsModal', async () => {
+    const user = userEvent.setup();
+    const { store, storage } = createTestHarness({
+      settings: { orchestrationMode: 'auto' },
+    });
+    await store.getState().initialize();
+
+    render(<App store={store} />);
+    await user.click(screen.getByRole('button', { name: /configurações/i }));
+
+    const modeSelect = screen.getByLabelText(/modo de execução ia/i);
+    expect(modeSelect).toHaveValue('auto');
+
+    await user.selectOptions(modeSelect, 'deterministicLight');
+    await waitFor(() => {
+      expect(storage.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ orchestrationMode: 'deterministicLight' }),
+      );
+    });
+    expect(store.getState().settings.orchestrationMode).toBe('deterministicLight');
+
+    await user.selectOptions(modeSelect, 'auto');
+    await waitFor(() => {
+      expect(storage.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ orchestrationMode: 'auto' }),
+      );
+    });
+    expect(store.getState().settings.orchestrationMode).toBe('auto');
   });
 });

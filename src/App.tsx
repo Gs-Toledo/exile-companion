@@ -1,43 +1,62 @@
 import { useEffect, useMemo } from 'react';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { ChatOrchestrator } from './application/chatOrchestrator';
+import { ContextBudgetManager } from './application/contextBudgetManager';
 import { SystemPromptComposer } from './application/systemPromptComposer';
+import { createDefaultToolRegistry } from './application/toolRegistry';
 import { TAURI_EVENTS } from './domain/constants';
 import type { HotkeyRegistrationReport, WindowMode } from './domain/settings';
 import { TauriCaptureClient } from './infrastructure/ipc/captureClient';
+import { TauriRagClient } from './infrastructure/ipc/ragClient';
 import { TauriSecretsClient } from './infrastructure/ipc/secretsClient';
 import { TauriStorageClient } from './infrastructure/ipc/storageClient';
+import { TauriWebSearchClient } from './infrastructure/ipc/webSearchClient';
 import { TauriWindowClient } from './infrastructure/ipc/windowClient';
 import { createDefaultProviderRegistry } from './infrastructure/llm/providerRegistry';
 import { ChatPanel } from './ui/components/ChatPanel';
 import { HeaderBar } from './ui/components/HeaderBar';
 import { SettingsModal } from './ui/components/SettingsModal';
 import { SnippingOverlay } from './ui/components/SnippingOverlay';
-import { createAppStore, type AppStore } from './ui/store/useAppStore';
+import { createAppStore, type AppDependencies, type AppStore } from './ui/store/useAppStore';
 
 let defaultProductionStore: AppStore | null = null;
 
+function createDefaultDependencies(): AppDependencies {
+  const storage = new TauriStorageClient();
+  const secrets = new TauriSecretsClient();
+  const capture = new TauriCaptureClient();
+  const windowClient = new TauriWindowClient();
+  const rag = new TauriRagClient();
+  const webSearch = new TauriWebSearchClient();
+  const providers = createDefaultProviderRegistry();
+  const toolRegistry = createDefaultToolRegistry({ rag, webSearch });
+  const contextBudget = new ContextBudgetManager();
+  const orchestrator = new ChatOrchestrator({
+    providers,
+    storage,
+    secrets,
+    promptComposer: new SystemPromptComposer(),
+    rag,
+    webSearch,
+    toolRegistry,
+    contextBudget,
+  });
+
+  return {
+    storage,
+    secrets,
+    capture,
+    window: windowClient,
+    orchestrator,
+    providers,
+    rag,
+    webSearch,
+  };
+}
+
 function getProductionStore(): AppStore {
   if (!defaultProductionStore) {
-    const storage = new TauriStorageClient();
-    const secrets = new TauriSecretsClient();
-    const capture = new TauriCaptureClient();
-    const windowClient = new TauriWindowClient();
-    const providers = createDefaultProviderRegistry();
-    const orchestrator = new ChatOrchestrator({
-      providers,
-      storage,
-      secrets,
-      promptComposer: new SystemPromptComposer(),
-    });
-    defaultProductionStore = createAppStore({
-      storage,
-      secrets,
-      capture,
-      window: windowClient,
-      orchestrator,
-      providers,
-    });
+    defaultProductionStore = createAppStore(createDefaultDependencies());
   }
   return defaultProductionStore;
 }
@@ -168,15 +187,21 @@ export function App({ store: injectedStore, eventListener }: AppProps) {
           pendingAttachments={state.pendingAttachments}
           streamingContent={state.streamingContent}
           isStreaming={state.isStreaming}
+          toolStatus={state.toolStatus}
           errorBanner={state.errorBanner}
           hotkeyConflicts={state.hotkeyConflicts}
           activeModel={state.settings.activeModel}
           activeModelSupportsVision={state.activeModelSupportsVision}
+          ragEnabled={state.settings.ragEnabled}
+          webSearchEnabled={state.settings.webSearchEnabled}
+          webSearchProvider={state.settings.webSearchProvider}
           onSendMessage={(text) => void state.sendMessage(text)}
           onCancelStream={state.cancelStream}
           onAttachScreenshot={state.attachScreenshot}
           onRemoveAttachment={state.removePendingAttachment}
           onOpenSnipping={() => void state.openSnipping()}
+          onToggleRag={() => void state.toggleRag()}
+          onToggleWebSearch={() => void state.toggleWebSearch()}
           onOpenSettings={state.openSettings}
           onDismissError={state.dismissError}
           onDismissHotkeyConflicts={state.dismissHotkeyConflicts}
@@ -200,11 +225,18 @@ export function App({ store: injectedStore, eventListener }: AppProps) {
           ollamaModels={state.ollamaModels}
           isLoadingOllamaModels={state.isLoadingOllamaModels}
           hotkeyConflicts={state.hotkeyConflicts}
+          ragPackStatus={state.ragPackStatus}
+          ragUpdateInfo={state.ragUpdateInfo}
+          isCheckingRagUpdate={state.isCheckingRagUpdate}
+          isInstallingRagUpdate={state.isInstallingRagUpdate}
+          ragActionMessage={state.ragActionMessage}
           onUpdateSettings={(next) => void state.updateSettings(next)}
           onUpdateHotkeys={(toggle, shot) => void state.updateHotkeys(toggle, shot)}
           onSaveApiKey={state.saveApiKey}
           onDeleteApiKey={state.deleteApiKey}
           onRefreshOllamaModels={() => void state.refreshOllamaModels()}
+          onCheckRagUpdate={() => void state.checkRagUpdate()}
+          onInstallRagUpdate={() => void state.installRagUpdate()}
           onClose={state.closeSettings}
         />
       )}
