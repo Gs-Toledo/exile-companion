@@ -53,7 +53,7 @@ O **Exile Companion** foi arquitetado em conformidade estrita com os Termos de S
   - **Fontes Oficiais PoE 2 (zero-key, padrão):** `OfficialPoe2WebProvider` (`official-poe2`) consulta a API da `poe2wiki.net` e o feed oficial de anúncios (`pathofexile.com/news/rss`).
   - **Provedores BYOK opcionais:** `Tavily` (`tavily`) e `Brave` (`brave`), com chaves armazenadas no Windows Credential Manager e mascaradas em mensagens de erro.
 - **Orquestração Dual (`Automático` vs `Local Leve`) e Citações:**
-  - **`Automático` (`auto`):** usa *Tool Calling* nativo em todos os provedores suportados (`search_poe2_knowledge`, `lookup_poe2_entity`, `web_search_poe2`), com limite de até `3` rodadas (`MAX_TOOL_ROUNDS`), orçamento limitado de saída por rodada e indicador de status ao vivo no chat.
+  - **`Automático` (`auto`):** usa *Tool Calling* nativo em todos os provedores suportados (`search_poe2_knowledge`, `lookup_game_entity`, `search_web`), com limite de até `3` rodadas (`MAX_TOOL_ROUNDS`), orçamento limitado de saída por rodada e indicador de status ao vivo no chat.
   - **`Local Leve` (`deterministicLight`):** executa pré-recuperação determinística antes da geração usando `ContextBudgetManager` (`4000` caracteres no orçamento compacto para janelas `<= 8192` tokens como modelos locais 3B–8B, ou `14000` caracteres no orçamento padrão), entregando `<retrieved_context>` enxuto sem depender de *tool calling* do modelo.
   - **Controles na UI:** toggles rápidos de **RAG Local** e **Busca Web** no `ChatPanel`, configuração completa no `SettingsModal` e exibição de fontes/citações (`MessageCitation`) abaixo das respostas em `MessageBubble`.
 
