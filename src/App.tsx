@@ -230,7 +230,7 @@ export function App({ store: injectedStore, eventListener }: AppProps) {
           isCheckingRagUpdate={state.isCheckingRagUpdate}
           isInstallingRagUpdate={state.isInstallingRagUpdate}
           ragActionMessage={state.ragActionMessage}
-          onUpdateSettings={(next) => void state.updateSettings(next)}
+          onUpdateSettings={(next) => state.updateSettings(next)}
           onUpdateHotkeys={(toggle, shot) => void state.updateHotkeys(toggle, shot)}
           onSaveApiKey={state.saveApiKey}
           onDeleteApiKey={state.deleteApiKey}

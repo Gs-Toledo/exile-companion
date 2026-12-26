@@ -1124,4 +1124,56 @@ describe('Exile Companion UI', () => {
     });
     expect(store.getState().settings.orchestrationMode).toBe('auto');
   });
+
+  it('waits for RAG manifest URL persistence before calling rag.checkUpdate', async () => {
+    const user = userEvent.setup();
+    const { store, storage, rag } = createTestHarness({
+      settings: {
+        ragManifestUrl: 'https://old.example/manifest.json',
+      },
+    });
+    await store.getState().initialize();
+
+    const callOrder: string[] = [];
+    let resolveUpdate!: () => void;
+    const originalUpdate = vi.mocked(storage.updateSettings).getMockImplementation()!;
+    vi.mocked(storage.updateSettings).mockImplementation(async (next) => {
+      callOrder.push('updateSettings:start');
+      await new Promise<void>((resolve) => {
+        resolveUpdate = resolve;
+      });
+      await originalUpdate(next);
+      callOrder.push('updateSettings:done');
+    });
+    const originalCheckUpdate = vi.mocked(rag.checkUpdate).getMockImplementation()!;
+    vi.mocked(rag.checkUpdate).mockImplementation(async () => {
+      callOrder.push('checkUpdate');
+      return originalCheckUpdate();
+    });
+
+    render(<App store={store} />);
+    await user.click(screen.getByRole('button', { name: /configurações/i }));
+
+    const manifestInput = screen.getByLabelText(/url do manifest rag/i);
+    await user.clear(manifestInput);
+    await user.type(manifestInput, 'https://new.example/manifest.json');
+    await user.click(screen.getByRole('button', { name: /verificar atualizações/i }));
+
+    await waitFor(() => {
+      expect(storage.updateSettings).toHaveBeenCalledTimes(1);
+    });
+    expect(storage.updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ ragManifestUrl: 'https://new.example/manifest.json' }),
+    );
+    expect(rag.checkUpdate).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveUpdate();
+    });
+
+    await waitFor(() => {
+      expect(rag.checkUpdate).toHaveBeenCalledTimes(1);
+    });
+    expect(callOrder).toEqual(['updateSettings:start', 'updateSettings:done', 'checkUpdate']);
+  });
 });

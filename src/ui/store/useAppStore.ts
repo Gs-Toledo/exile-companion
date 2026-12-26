@@ -195,6 +195,7 @@ export type AppStore = UseBoundStore<StoreApi<AppState>>;
 
 export function createAppStore(deps: AppDependencies): AppStore {
   let activeAbortController: AbortController | null = null;
+  let pendingSettingsWrite: Promise<void> = Promise.resolve();
   const availableProviders = deps.providers.list();
 
   return create<AppState>()((set, get) => {
@@ -625,34 +626,40 @@ export function createAppStore(deps: AppDependencies): AppStore {
         ),
       });
 
-      try {
-        if (next.dockSide !== undefined && next.dockSide !== previous.dockSide) {
-          await deps.window.setDockSide(next.dockSide);
+      const run = async () => {
+        try {
+          if (next.dockSide !== undefined && next.dockSide !== previous.dockSide) {
+            await deps.window.setDockSide(next.dockSide);
+          }
+          const latest = sanitizeSettings(await deps.storage.getSettings());
+          const merged = sanitizeSettings({
+            ...latest,
+            ...next,
+            detachedBounds:
+              next.detachedBounds !== undefined ? next.detachedBounds : latest.detachedBounds,
+            windowMode: next.windowMode !== undefined ? next.windowMode : latest.windowMode,
+          });
+          await deps.storage.updateSettings(merged);
+          set({
+            settings: merged,
+            activeModelSupportsVision: computeSupportsVision(
+              deps.providers,
+              merged.activeProvider,
+              merged.activeModel,
+            ),
+          });
+        } catch (err) {
+          set({
+            settings: previous,
+            activeModelSupportsVision: previousSupportsVision,
+            errorBanner: formatErrorMessage(err),
+          });
         }
-        const latest = sanitizeSettings(await deps.storage.getSettings());
-        const merged = sanitizeSettings({
-          ...latest,
-          ...next,
-          detachedBounds:
-            next.detachedBounds !== undefined ? next.detachedBounds : latest.detachedBounds,
-          windowMode: next.windowMode !== undefined ? next.windowMode : latest.windowMode,
-        });
-        await deps.storage.updateSettings(merged);
-        set({
-          settings: merged,
-          activeModelSupportsVision: computeSupportsVision(
-            deps.providers,
-            merged.activeProvider,
-            merged.activeModel,
-          ),
-        });
-      } catch (err) {
-        set({
-          settings: previous,
-          activeModelSupportsVision: previousSupportsVision,
-          errorBanner: formatErrorMessage(err),
-        });
-      }
+      };
+
+      const currentWrite = pendingSettingsWrite.then(run, run);
+      pendingSettingsWrite = currentWrite.catch(() => {});
+      return currentWrite;
     },
 
     async toggleRag() {
@@ -682,6 +689,7 @@ export function createAppStore(deps: AppDependencies): AppStore {
       }
       set({ isCheckingRagUpdate: true, ragActionMessage: null });
       try {
+        await pendingSettingsWrite;
         const info = await deps.rag.checkUpdate();
         set({
           ragUpdateInfo: info,
@@ -705,6 +713,7 @@ export function createAppStore(deps: AppDependencies): AppStore {
       }
       set({ isInstallingRagUpdate: true, ragActionMessage: null });
       try {
+        await pendingSettingsWrite;
         const status = await deps.rag.installUpdate();
         set((state) => ({
           ragPackStatus: status,

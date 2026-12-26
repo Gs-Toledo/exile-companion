@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Cpu,
@@ -43,7 +43,7 @@ export interface SettingsModalProps {
   isCheckingRagUpdate: boolean;
   isInstallingRagUpdate: boolean;
   ragActionMessage: string | null;
-  onUpdateSettings: (next: Partial<AppSettings>) => void;
+  onUpdateSettings: (next: Partial<AppSettings>) => void | Promise<void>;
   onUpdateHotkeys: (toggleHotkey: string, screenshotHotkey: string) => void;
   onSaveApiKey: (secretId: ProviderSecretId, value: string) => Promise<void>;
   onDeleteApiKey: (secretId: ProviderSecretId) => Promise<void>;
@@ -194,12 +194,26 @@ export function SettingsModal({
     await onSaveApiKey(searchSecretId, keyToSave);
   };
 
-  const commitRagManifestUrl = () => {
+  const manifestCommitRef = useRef<{ url: string; promise: Promise<void> } | null>(null);
+
+  const commitRagManifestUrl = (): Promise<void> => {
     const normalized = ragManifestUrlDraft.trim() || DEFAULT_RAG_MANIFEST_URL;
     setRagManifestUrlDraft(normalized);
-    if (normalized !== settings.ragManifestUrl) {
-      onUpdateSettings({ ragManifestUrl: normalized });
+    if (manifestCommitRef.current?.url === normalized) {
+      return manifestCommitRef.current.promise;
     }
+    if (normalized === settings.ragManifestUrl) {
+      return Promise.resolve();
+    }
+    const promise = Promise.resolve(onUpdateSettings({ ragManifestUrl: normalized })).finally(
+      () => {
+        if (manifestCommitRef.current?.promise === promise) {
+          manifestCommitRef.current = null;
+        }
+      },
+    );
+    manifestCommitRef.current = { url: normalized, promise };
+    return promise;
   };
 
   return (
@@ -458,7 +472,9 @@ export function SettingsModal({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={onCheckRagUpdate}
+                onClick={() => {
+                  void commitRagManifestUrl().then(() => onCheckRagUpdate());
+                }}
                 disabled={isCheckingRagUpdate || isInstallingRagUpdate}
                 className="inline-flex items-center gap-1.5 rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1.5 text-xs text-parchment hover:border-amber-gold-dim hover:text-amber-gold disabled:opacity-50"
               >
@@ -472,7 +488,9 @@ export function SettingsModal({
               {ragUpdateInfo?.updateAvailable && (
                 <button
                   type="button"
-                  onClick={onInstallRagUpdate}
+                  onClick={() => {
+                    void commitRagManifestUrl().then(() => onInstallRagUpdate());
+                  }}
                   disabled={isInstallingRagUpdate || isCheckingRagUpdate}
                   className="inline-flex items-center gap-1.5 rounded bg-amber-gold px-2.5 py-1.5 text-xs font-semibold text-obsidian-950 hover:bg-amber-gold-hover disabled:opacity-50"
                 >
@@ -524,17 +542,17 @@ export function SettingsModal({
                   aria-label="URL do manifest RAG"
                   value={ragManifestUrlDraft}
                   onChange={(event) => setRagManifestUrlDraft(event.target.value)}
-                  onBlur={commitRagManifestUrl}
+                  onBlur={() => void commitRagManifestUrl()}
                   onKeyDown={(event) => {
                     if (event.key === 'Enter') {
-                      commitRagManifestUrl();
+                      void commitRagManifestUrl();
                     }
                   }}
                   className="min-w-0 flex-1 rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1.5 font-mono text-xs text-parchment focus:border-amber-gold-dim focus:outline-none"
                 />
                 <button
                   type="button"
-                  onClick={commitRagManifestUrl}
+                  onClick={() => void commitRagManifestUrl()}
                   className="rounded border border-obsidian-700 bg-obsidian-850 px-2.5 py-1 text-xs text-ash hover:border-amber-gold-dim hover:text-parchment"
                 >
                   Salvar manifest
