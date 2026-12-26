@@ -54,10 +54,17 @@ ALTER TABLE app_settings ADD COLUMN orchestration_mode TEXT NOT NULL DEFAULT 'au
 ALTER TABLE messages ADD COLUMN citations_json TEXT NOT NULL DEFAULT '[]';
 "#;
 
+const MIGRATION_004_ROLLING_KNOWLEDGE_PACK_URL: &str = r#"
+UPDATE app_settings
+SET rag_manifest_url = 'https://github.com/Gs-Toledo/exile-companion/releases/download/knowledge-pack-latest/manifest.json'
+WHERE rag_manifest_url = 'https://github.com/Gs-Toledo/exile-companion/releases/latest/download/manifest.json';
+"#;
+
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, MIGRATION_001_INITIAL_SCHEMA),
     (2, MIGRATION_002_OPENAI_COMPATIBLE_BASE_URL),
     (3, MIGRATION_003_PHASE2_RAG_WEB_CITATIONS),
+    (4, MIGRATION_004_ROLLING_KNOWLEDGE_PACK_URL),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {

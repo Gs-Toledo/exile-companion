@@ -11,7 +11,7 @@ export type WebSearchProviderId = 'official-poe2' | 'tavily' | 'brave';
 export type OrchestrationMode = 'auto' | 'deterministicLight';
 
 export const DEFAULT_RAG_MANIFEST_URL =
-  'https://github.com/Gs-Toledo/exile-companion/releases/latest/download/manifest.json';
+  'https://github.com/Gs-Toledo/exile-companion/releases/download/knowledge-pack-latest/manifest.json';
 
 export interface WindowRect {
   x: number;

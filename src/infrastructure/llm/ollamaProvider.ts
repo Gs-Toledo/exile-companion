@@ -31,6 +31,9 @@ const VISION_MODEL_PATTERNS: readonly RegExp[] = [
 // Checked in order so tiny/legacy/vision-only models are always marked false
 // even if a family prefix overlaps (e.g., llama3.2:1b vs llama3.2:3b).
 const NON_TOOL_MODEL_PATTERNS: readonly RegExp[] = [
+  /qwen2\.5vl/,
+  /qwen2\.5:(0\.5|1\.5)b/,
+  /deepseek-r1:1\.5b/,
   /llama3\.2:1b/,
   /phi3/,
   /gemma2:2b/,

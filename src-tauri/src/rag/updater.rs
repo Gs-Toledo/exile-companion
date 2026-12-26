@@ -15,6 +15,40 @@ use super::{KnowledgeStore, PackStatus, RagError, REQUIRED_KNOWLEDGE_TABLES};
 const PACK_HTTP_USER_AGENT: &str = "ExileCompanion/0.1.0";
 const PACK_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const HASH_BUFFER_SIZE: usize = 8192;
+pub const MAX_PACK_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+
+pub fn validate_https_url(url: &str) -> Result<(), RagError> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err(RagError::Network("URL is empty".to_string()));
+    }
+    if !trimmed
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"https://"))
+    {
+        return Err(RagError::Network(format!(
+            "Refusing non-HTTPS URL: {trimmed}"
+        )));
+    }
+    Ok(())
+}
+
+fn copy_with_size_limit<R: Read, W: Write>(
+    reader: R,
+    writer: &mut W,
+    max_bytes: u64,
+) -> Result<u64, RagError> {
+    let mut limited = reader.take(max_bytes.saturating_add(1));
+    let copied = std::io::copy(&mut limited, writer)
+        .map_err(|err| RagError::Network(err.to_string()))?;
+    if copied > max_bytes {
+        return Err(RagError::Network(format!(
+            "Knowledge pack download exceeded maximum allowed size of {max_bytes} bytes"
+        )));
+    }
+    Ok(copied)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,15 +92,18 @@ impl ReqwestPackFetcher {
     }
 
     fn send_get(&self, url: &str) -> Result<reqwest::blocking::Response, RagError> {
+        let trimmed = url.trim();
+        validate_https_url(trimmed)?;
         let response = self
             .client
-            .get(url)
+            .get(trimmed)
             .send()
             .map_err(|err| RagError::Network(err.to_string()))?;
+        validate_https_url(response.url().as_str())?;
         let status = response.status();
         if !status.is_success() {
             return Err(RagError::Network(format!(
-                "HTTP {} while fetching {url}",
+                "HTTP {} while fetching {trimmed}",
                 status.as_u16()
             )));
         }
@@ -82,18 +119,15 @@ impl PackHttpFetcher for ReqwestPackFetcher {
     }
 
     fn download_to_path(&self, url: &str, dest: &Path) -> Result<(), RagError> {
-        let mut response = self.send_get(url)?;
+        let response = self.send_get(url)?;
         ensure_parent_dir(dest)?;
         let mut file = File::create(dest).map_err(|err| RagError::Io(err.to_string()))?;
-        let copy_result = response
-            .copy_to(&mut file)
-            .map_err(|err| RagError::Network(err.to_string()));
+        let mut dest_guard = RemoveOnDrop::new(dest.to_path_buf());
+        let copy_result = copy_with_size_limit(response, &mut file, MAX_PACK_DOWNLOAD_BYTES);
         let flush_result = file.flush().map_err(|err| RagError::Io(err.to_string()));
         drop(file);
-        if let Err(err) = copy_result.and(flush_result) {
-            let _ = fs::remove_file(dest);
-            return Err(err);
-        }
+        copy_result.and(flush_result)?;
+        dest_guard.disarm();
         Ok(())
     }
 }
@@ -219,7 +253,20 @@ pub fn bootstrap_seed_pack_if_missing(
         return Ok(false);
     }
     ensure_parent_dir(target_path)?;
-    fs::copy(seed_path, target_path).map_err(|err| RagError::Io(err.to_string()))?;
+    let tmp_path = sidecar_path(target_path, ".tmp");
+    let _ = fs::remove_file(&tmp_path);
+    let mut tmp_guard = RemoveOnDrop::new(tmp_path.clone());
+
+    {
+        let mut src = File::open(seed_path).map_err(|err| RagError::Io(err.to_string()))?;
+        let mut dst = File::create(&tmp_path).map_err(|err| RagError::Io(err.to_string()))?;
+        std::io::copy(&mut src, &mut dst).map_err(|err| RagError::Io(err.to_string()))?;
+        dst.flush().map_err(|err| RagError::Io(err.to_string()))?;
+        dst.sync_all().map_err(|err| RagError::Io(err.to_string()))?;
+    }
+
+    fs::rename(&tmp_path, target_path).map_err(|err| RagError::Io(err.to_string()))?;
+    tmp_guard.disarm();
     Ok(true)
 }
 
@@ -271,6 +318,7 @@ impl KnowledgePackUpdater {
         if url.is_empty() {
             return Err(RagError::Network("Pack manifest URL is empty".to_string()));
         }
+        validate_https_url(url)?;
         let raw = self.fetcher.fetch_text(url)?;
         let latest: PackManifest = serde_json::from_str(&raw)
             .map_err(|err| RagError::Network(format!("Invalid pack manifest JSON: {err}")))?;
@@ -291,6 +339,14 @@ impl KnowledgePackUpdater {
             TryLockError::Poisoned(_) => RagError::LockPoisoned,
         })?;
 
+        validate_https_url(&manifest.download_url)?;
+        if manifest.size_bytes > MAX_PACK_DOWNLOAD_BYTES {
+            return Err(RagError::Network(format!(
+                "Knowledge pack size ({} bytes) exceeds maximum allowed size of {MAX_PACK_DOWNLOAD_BYTES} bytes",
+                manifest.size_bytes
+            )));
+        }
+
         ensure_parent_dir(&self.db_path)?;
         let tmp_path = sidecar_path(&self.db_path, ".tmp");
         let bak_path = sidecar_path(&self.db_path, ".bak");
@@ -298,7 +354,22 @@ impl KnowledgePackUpdater {
         let mut tmp_guard = RemoveOnDrop::new(tmp_path.clone());
 
         self.fetcher
-            .download_to_path(&manifest.download_url, &tmp_path)?;
+            .download_to_path(manifest.download_url.trim(), &tmp_path)?;
+
+        let actual_size = fs::metadata(&tmp_path)
+            .map_err(|err| RagError::Io(err.to_string()))?
+            .len();
+        if actual_size > MAX_PACK_DOWNLOAD_BYTES {
+            return Err(RagError::Network(format!(
+                "Downloaded knowledge pack ({actual_size} bytes) exceeds maximum allowed size of {MAX_PACK_DOWNLOAD_BYTES} bytes"
+            )));
+        }
+        if manifest.size_bytes > 0 && actual_size != manifest.size_bytes {
+            return Err(RagError::Network(format!(
+                "Knowledge pack size mismatch: expected {} bytes, got {actual_size} bytes",
+                manifest.size_bytes
+            )));
+        }
 
         let actual = compute_file_sha256_hex(&tmp_path)?;
         let expected = manifest.sha256.trim().to_ascii_lowercase();
@@ -330,8 +401,9 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        bootstrap_seed_pack_if_missing, sidecar_path, KnowledgePackUpdater, PackHttpFetcher,
-        PackManifest,
+        bootstrap_seed_pack_if_missing, copy_with_size_limit, sidecar_path, validate_https_url,
+        KnowledgePackUpdater, PackHttpFetcher, PackManifest, ReqwestPackFetcher,
+        MAX_PACK_DOWNLOAD_BYTES,
     };
     use crate::rag::sqlite_store::SqliteKnowledgeStore;
     use crate::rag::{KnowledgeSearchQuery, KnowledgeStore, QueryEmbedder, RagError};
@@ -780,6 +852,7 @@ mod tests {
             std::fs::read(&target_path).expect("read copied target"),
             b"seed-bytes-v1"
         );
+        assert!(!sidecar_path(&target_path, ".tmp").exists());
 
         // Target already exists -> never overwritten even if seed changes.
         std::fs::write(&target_path, b"user-updated-v2").expect("write updated target");
@@ -792,6 +865,135 @@ mod tests {
             std::fs::read(&target_path).expect("read preserved target"),
             b"user-updated-v2"
         );
+        assert!(!sidecar_path(&target_path, ".tmp").exists());
+    }
+
+    #[test]
+    fn test_updater_rejects_non_https_manifest_and_download_urls() {
+        assert!(validate_https_url("https://example.com/manifest.json").is_ok());
+        assert!(validate_https_url("  HTTPS://example.com/manifest.json ").is_ok());
+        for bad in [
+            "",
+            "   ",
+            "http://example.com/manifest.json",
+            "HTTP://example.com/manifest.json",
+            "ftp://example.com/pack.sqlite",
+            "file:///C:/pack.sqlite",
+            "éééééééé",
+        ] {
+            assert!(
+                matches!(validate_https_url(bad), Err(RagError::Network(_))),
+                "expected non-HTTPS rejection for {bad:?}"
+            );
+        }
+
+        let temp = TempDir::new();
+        let db_path = temp.path.join("knowledge.sqlite");
+        seed_valid_pack(&db_path, "1.0.0", "0.2.0", "alpha spirit mechanics");
+        let store = Arc::new(
+            SqliteKnowledgeStore::new(db_path.clone(), Arc::new(StubEmbedder))
+                .expect("store should open v1"),
+        );
+
+        struct PanicFetcher;
+        impl PackHttpFetcher for PanicFetcher {
+            fn fetch_text(&self, _url: &str) -> Result<String, RagError> {
+                panic!("fetcher must not be called for non-HTTPS manifest URL");
+            }
+            fn download_to_path(&self, _url: &str, _dest: &Path) -> Result<(), RagError> {
+                panic!("fetcher must not be called for non-HTTPS download URL");
+            }
+        }
+
+        let updater = KnowledgePackUpdater::new(db_path.clone(), Arc::new(PanicFetcher), store.clone());
+
+        let manifest_err = updater
+            .check_update("http://example.com/manifest.json")
+            .expect_err("http manifest URL must be rejected");
+        assert!(matches!(manifest_err, RagError::Network(_)));
+
+        let mut http_manifest = make_manifest("2.0.0", "0.3.0", "deadbeef".to_string(), 10);
+        http_manifest.download_url = "http://example.com/knowledge.sqlite".to_string();
+        let dl_err = updater
+            .download_and_install(&http_manifest)
+            .expect_err("http download URL must be rejected");
+        assert!(matches!(dl_err, RagError::Network(_)));
+        assert!(!sidecar_path(&db_path, ".tmp").exists());
+        assert_v1_intact(&store, "alpha");
+
+        let real_fetcher = ReqwestPackFetcher::new().expect("reqwest fetcher should build");
+        assert!(matches!(
+            real_fetcher.fetch_text("http://example.com/manifest.json"),
+            Err(RagError::Network(_))
+        ));
+        let dest = temp.path.join("never-created.sqlite");
+        assert!(matches!(
+            real_fetcher.download_to_path("http://example.com/pack.sqlite", &dest),
+            Err(RagError::Network(_))
+        ));
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn test_updater_rejects_size_mismatch_and_oversized_download_preserving_v1() {
+        let temp = TempDir::new();
+        let db_path = temp.path.join("knowledge.sqlite");
+        seed_valid_pack(&db_path, "1.0.0", "0.2.0", "alpha spirit mechanics");
+        let store = Arc::new(
+            SqliteKnowledgeStore::new(db_path.clone(), Arc::new(StubEmbedder))
+                .expect("store should open v1"),
+        );
+
+        let v2_stage = temp.path.join("v2-stage.sqlite");
+        seed_valid_pack(&v2_stage, "2.0.0", "0.3.0", "omega updated mechanics");
+        let v2_bytes = std::fs::read(&v2_stage).expect("read v2 bytes");
+        let wrong_size_manifest = make_manifest(
+            "2.0.0",
+            "0.3.0",
+            sha256_hex(&v2_bytes),
+            v2_bytes.len() as u64 + 1,
+        );
+
+        let updater = KnowledgePackUpdater::new(
+            db_path.clone(),
+            Arc::new(MockPackFetcher::new(String::new(), v2_bytes)),
+            store.clone(),
+        );
+        let size_err = updater
+            .download_and_install(&wrong_size_manifest)
+            .expect_err("size mismatch must be rejected");
+        assert!(
+            matches!(size_err, RagError::Network(ref msg) if msg.contains("size mismatch")),
+            "expected size mismatch Network error, got {size_err:?}"
+        );
+        assert!(!sidecar_path(&db_path, ".tmp").exists());
+        assert_v1_intact(&store, "alpha");
+
+        let oversized_manifest = make_manifest(
+            "2.0.0",
+            "0.3.0",
+            "deadbeef".to_string(),
+            MAX_PACK_DOWNLOAD_BYTES + 1,
+        );
+        let cap_err = updater
+            .download_and_install(&oversized_manifest)
+            .expect_err("oversized manifest must be rejected");
+        assert!(
+            matches!(cap_err, RagError::Network(ref msg) if msg.contains("maximum allowed size")),
+            "expected max size Network error, got {cap_err:?}"
+        );
+        assert!(!sidecar_path(&db_path, ".tmp").exists());
+        assert_v1_intact(&store, "alpha");
+
+        let mut ok_out = Vec::new();
+        assert_eq!(copy_with_size_limit(&b"12345"[..], &mut ok_out, 5).unwrap(), 5);
+        assert_eq!(ok_out, b"12345");
+
+        let mut over_out = Vec::new();
+        assert!(matches!(
+            copy_with_size_limit(&b"123456"[..], &mut over_out, 5),
+            Err(RagError::Network(ref msg)) if msg.contains("maximum allowed size")
+        ));
     }
 
     #[test]

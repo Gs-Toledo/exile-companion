@@ -96,18 +96,30 @@ describe('ToolRegistry', () => {
     const registry = createDefaultToolRegistry({ rag });
     const ctx = { ragEnabled: true, ragVectorEnabled: true, webSearchEnabled: false };
 
+    const searchDef = registry
+      .getActiveDefinitions(ctx)
+      .find((t) => t.name === 'search_poe2_knowledge');
+    const properties = searchDef?.parametersSchema.properties as Record<
+      string,
+      Record<string, unknown>
+    >;
+    expect(properties.category).toMatchObject({
+      type: 'string',
+      enum: ['mechanic', 'skill', 'craft', 'route'],
+    });
+
     const searchRes = await registry.execute(
       {
         id: 'tc-1',
         name: 'search_poe2_knowledge',
-        arguments: { query: 'Cast on Freeze spirit', category: 'skill_gem', limit: 3 },
+        arguments: { query: 'Cast on Freeze spirit', category: 'skill', limit: 3 },
       },
       ctx,
     );
 
     expect(rag.search).toHaveBeenCalledWith({
       query: 'Cast on Freeze spirit',
-      category: 'skill_gem',
+      category: 'skill',
       limit: 3,
       useVectors: true,
     });

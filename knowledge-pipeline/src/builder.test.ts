@@ -177,7 +177,7 @@ describe('knowledge-pipeline', () => {
       assert.equal(manifest.embeddingDim, null);
       assert.equal(
         manifest.downloadUrl,
-        'https://github.com/Gs-Toledo/exile-companion/releases/latest/download/poe2-knowledge-0.2.0.sqlite',
+        'https://github.com/Gs-Toledo/exile-companion/releases/download/knowledge-pack-latest/poe2-knowledge-0.2.0.sqlite',
       );
 
       // Verify all 8 required tables, metadata keys, FTS5 query, and structured rows.

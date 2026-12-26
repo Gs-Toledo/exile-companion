@@ -148,6 +148,7 @@ describe('LLM provider adapters', () => {
 
     expect(provider.getCapabilities('qwen2.5vl:7b')).toMatchObject({
       supportsVision: true,
+      supportsTools: false,
       supportsNativeWebSearch: false,
     });
     expect(provider.getCapabilities('llama3.2-vision:11b').supportsVision).toBe(true);
@@ -816,7 +817,15 @@ describe('LLM provider adapters', () => {
 
     const provider = new OllamaProvider(fetchMock);
 
-    // Tiny / legacy models -> supportsTools: false
+    // Tiny / legacy / vision-only models -> supportsTools: false
+    expect(provider.getCapabilities('qwen2.5vl:7b')).toMatchObject({
+      supportsVision: true,
+      supportsTools: false,
+      contextWindow: 8192,
+    });
+    expect(provider.getCapabilities('qwen2.5:0.5b').supportsTools).toBe(false);
+    expect(provider.getCapabilities('qwen2.5:1.5b').supportsTools).toBe(false);
+    expect(provider.getCapabilities('deepseek-r1:1.5b').supportsTools).toBe(false);
     expect(provider.getCapabilities('llama3.2:1b')).toMatchObject({
       supportsTools: false,
       contextWindow: 8192,
@@ -832,7 +841,6 @@ describe('LLM provider adapters', () => {
       supportsTools: true,
       contextWindow: 8192,
     });
-    expect(provider.getCapabilities('qwen2.5vl:7b').supportsTools).toBe(true);
     expect(provider.getCapabilities('qwen3:8b').supportsTools).toBe(true);
     expect(provider.getCapabilities('llama3.1:8b').supportsTools).toBe(true);
     expect(provider.getCapabilities('llama3.2:3b').supportsTools).toBe(true);

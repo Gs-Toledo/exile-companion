@@ -764,4 +764,103 @@ mod tests {
         assert!(messages[0].citations.is_empty());
         assert_eq!(messages[1].citations, citations);
     }
+
+    #[test]
+    fn test_migration_v4_updates_default_manifest_url_and_preserves_custom_url() {
+        fn seed_v3_with_manifest_url(manifest_url: &str) -> Connection {
+            let conn = Connection::open_in_memory().expect("in-memory connection should open");
+            conn.execute_batch(
+                "PRAGMA foreign_keys = ON;
+                 CREATE TABLE schema_migrations (
+                     version INTEGER PRIMARY KEY,
+                     applied_at TEXT NOT NULL
+                 );
+                 CREATE TABLE conversations (
+                     id TEXT PRIMARY KEY,
+                     title TEXT NOT NULL,
+                     created_at TEXT NOT NULL,
+                     updated_at TEXT NOT NULL
+                 );
+                 CREATE TABLE messages (
+                     id TEXT PRIMARY KEY,
+                     conversation_id TEXT NOT NULL,
+                     role TEXT NOT NULL,
+                     content TEXT NOT NULL,
+                     attachments_json TEXT NOT NULL DEFAULT '[]',
+                     citations_json TEXT NOT NULL DEFAULT '[]',
+                     created_at TEXT NOT NULL,
+                     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+                 );
+                 CREATE TABLE app_settings (
+                     id INTEGER PRIMARY KEY CHECK (id = 1),
+                     window_mode TEXT NOT NULL,
+                     dock_side TEXT NOT NULL,
+                     overlay_opacity REAL NOT NULL,
+                     toggle_hotkey TEXT NOT NULL,
+                     screenshot_hotkey TEXT NOT NULL,
+                     conversation_language TEXT NOT NULL,
+                     active_provider TEXT NOT NULL,
+                     active_model TEXT NOT NULL,
+                     ollama_base_url TEXT NOT NULL,
+                     detached_bounds_json TEXT,
+                     openai_compatible_base_url TEXT NOT NULL DEFAULT 'http://127.0.0.1:1234/v1',
+                     rag_enabled INTEGER NOT NULL DEFAULT 1,
+                     rag_vector_enabled INTEGER NOT NULL DEFAULT 0,
+                     rag_manifest_url TEXT NOT NULL,
+                     web_search_enabled INTEGER NOT NULL DEFAULT 0,
+                     web_search_provider TEXT NOT NULL DEFAULT 'official-poe2',
+                     orchestration_mode TEXT NOT NULL DEFAULT 'auto'
+                 );
+                 INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00Z');
+                 INSERT INTO schema_migrations (version, applied_at) VALUES (2, '2026-01-01T00:00:00Z');
+                 INSERT INTO schema_migrations (version, applied_at) VALUES (3, '2026-01-01T00:00:00Z');",
+            )
+            .expect("seed v3 schema");
+            conn.execute(
+                "INSERT INTO app_settings (
+                     id, window_mode, dock_side, overlay_opacity, toggle_hotkey,
+                     screenshot_hotkey, conversation_language, active_provider,
+                     active_model, ollama_base_url, detached_bounds_json,
+                     openai_compatible_base_url, rag_enabled, rag_vector_enabled,
+                     rag_manifest_url, web_search_enabled, web_search_provider, orchestration_mode
+                 ) VALUES (
+                     1, 'overlayDrawer', 'right', 0.9, 'Alt+Space', 'Alt+S',
+                     'pt-BR', 'ollama', 'qwen2.5vl:7b', 'http://127.0.0.1:11434', NULL,
+                     'http://127.0.0.1:1234/v1', 1, 0, ?1, 0, 'official-poe2', 'auto'
+                 )",
+                [manifest_url],
+            )
+            .expect("insert v3 app_settings");
+            conn
+        }
+
+        let old_default =
+            "https://github.com/Gs-Toledo/exile-companion/releases/latest/download/manifest.json";
+        let conn_default = seed_v3_with_manifest_url(old_default);
+        run_migrations(&conn_default).expect("migration v4 should update old default URL");
+        let storage_default = SqliteUserStorage {
+            conn: Mutex::new(conn_default),
+        };
+        assert_eq!(
+            storage_default
+                .get_settings()
+                .expect("load migrated default settings")
+                .rag_manifest_url,
+            DEFAULT_RAG_MANIFEST_URL
+        );
+
+        let custom_url = "https://mirror.example.com/poe2/manifest.json";
+        let conn_custom = seed_v3_with_manifest_url(custom_url);
+        run_migrations(&conn_custom).expect("migration v4 should preserve custom URL");
+        let storage_custom = SqliteUserStorage {
+            conn: Mutex::new(conn_custom),
+        };
+        assert_eq!(
+            storage_custom
+                .get_settings()
+                .expect("load migrated custom settings")
+                .rag_manifest_url,
+            custom_url
+        );
+    }
 }

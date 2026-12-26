@@ -18,7 +18,7 @@ import {
 import { fetchWikiPages } from './wikiFetcher.ts';
 
 const REPO_DOWNLOAD_BASE =
-  'https://github.com/Gs-Toledo/exile-companion/releases/latest/download';
+  'https://github.com/Gs-Toledo/exile-companion/releases/download/knowledge-pack-latest';
 
 const MECHANIC_CATEGORY_BY_FILE: Record<string, string> = {
   'poe2-vs-poe1-differences.md': 'mechanic',

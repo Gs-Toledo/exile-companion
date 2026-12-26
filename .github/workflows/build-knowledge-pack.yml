@@ -24,6 +24,7 @@ jobs:
       PATCH_VERSION: ${{ inputs.patch_version }}
       PACK_VERSION: ${{ inputs.pack_version }}
       RELEASE_TAG: knowledge-pack-v${{ inputs.pack_version }}
+      ROLLING_TAG: knowledge-pack-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -103,7 +104,7 @@ jobs:
           }
           EOF
 
-      - name: Upload knowledge pack to GitHub Release
+      - name: Upload knowledge pack to versioned and rolling GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -115,5 +116,14 @@ jobs:
             gh release create "$RELEASE_TAG" "$PACK_FILE" "$MANIFEST_FILE" \
               --title "PoE 2 Knowledge Pack ${PACK_VERSION} (Patch ${PATCH_VERSION})" \
               --notes "Automated open-source PoE 2 knowledge pack built from authored guides, structured seed data, and CC-licensed poe2wiki.net API extracts." \
-              --latest
+              --latest=false
+          fi
+
+          if gh release view "$ROLLING_TAG" >/dev/null 2>&1; then
+            gh release upload "$ROLLING_TAG" "$PACK_FILE" "$MANIFEST_FILE" --clobber
+          else
+            gh release create "$ROLLING_TAG" "$PACK_FILE" "$MANIFEST_FILE" \
+              --title "PoE 2 Knowledge Pack (Latest)" \
+              --notes "Rolling latest PoE 2 knowledge pack release (currently ${PACK_VERSION}, Patch ${PATCH_VERSION})." \
+              --latest=false
           fi

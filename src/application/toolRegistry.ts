@@ -235,7 +235,9 @@ function createSearchKnowledgeTool(rag: RagPort): AgentTool {
           query: { type: 'string', description: 'Search query about Path of Exile 2.' },
           category: {
             type: 'string',
-            description: 'Optional category filter (e.g., skill_gem, mechanic, crafting, passive).',
+            enum: ['mechanic', 'skill', 'craft', 'route'],
+            description:
+              'Optional category filter ("mechanic", "skill", "craft", or "route"). Use lookup_game_entity for passive nodes, item bases, mod pools, or skill gems.',
           },
           limit: { type: 'integer', description: 'Optional maximum number of chunks to return.' },
         },

@@ -16,7 +16,7 @@ pub const MIN_OVERLAY_OPACITY: f64 = 0.4;
 pub const MAX_OVERLAY_OPACITY: f64 = 1.0;
 pub const DEFAULT_OVERLAY_OPACITY: f64 = 0.95;
 pub const DEFAULT_RAG_MANIFEST_URL: &str =
-    "https://github.com/Gs-Toledo/exile-companion/releases/latest/download/manifest.json";
+    "https://github.com/Gs-Toledo/exile-companion/releases/download/knowledge-pack-latest/manifest.json";
 
 pub fn clamp_overlay_opacity(opacity: f64) -> f64 {
     if opacity.is_finite() {
